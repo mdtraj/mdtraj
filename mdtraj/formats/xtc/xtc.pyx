@@ -235,9 +235,13 @@ cdef class XTCTrajectoryFile(object):
     cdef readonly char* distance_unit
     cdef np.ndarray _offsets
 
-    def __cinit__(self, char* filename, char* mode='r', force_overwrite=True, **kwargs):
+    def __cinit__(self, filename, char* mode='r', force_overwrite=True, **kwargs):
         """Open a GROMACS XTC file for reading/writing.
         """
+        filename = os.fsdecode(filename)
+        cdef bytes encoded_filename = os.fsencode(filename)
+        if b'\0' in encoded_filename:
+            raise ValueError('embedded null byte in filename')
         self.distance_unit = 'nanometers'
         self.is_open = False
         self.frame_counter = 0
@@ -249,12 +253,12 @@ cdef class XTCTrajectoryFile(object):
             self.n_atoms = 0
             if not os.path.exists(filename):
                 raise IOError("The file '%s' doesn't exist" % filename)
-            xdrlib.read_xtc_natoms(filename, &self.n_atoms)
+            xdrlib.read_xtc_natoms(encoded_filename, &self.n_atoms)
             if self.n_atoms <= 0:
                 raise IOError('Malformed XTC file. Number of atoms <= 0. '
                               'Are you sure this is a valid GROMACS xtc file?')
 
-            self.fh = xdrlib.xdrfile_open(filename, b'r')
+            self.fh = xdrlib.xdrfile_open(encoded_filename, b'r')
             if self.fh is NULL:
                 raise IOError('File not found: "%s"' % filename)
             self.approx_n_frames = self._estimate_n_frames_from_filesize(os.stat(filename).st_size)
@@ -267,7 +271,7 @@ cdef class XTCTrajectoryFile(object):
                 os.unlink(filename)
             if not force_overwrite and os.path.exists(filename):
                 raise IOError('"%s" already exists' % filename)
-            self.fh = xdrlib.xdrfile_open(str(filename), 'w')
+            self.fh = xdrlib.xdrfile_open(encoded_filename, b'w')
             if self.fh is NULL:
                 raise IOError('Unable to open file "%s"' % filename)
         else:
