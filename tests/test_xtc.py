@@ -29,6 +29,7 @@ from mdtraj.formats import XTCTrajectoryFile
 from mdtraj.testing import eq
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The Windows XDR backend uses narrow file paths")
 def test_unicode_filename_roundtrip(tmp_path):
     filename = tmp_path / "trajéctoire.xtc"
     xyz = np.arange(18, dtype=np.float32).reshape((2, 3, 3)) / 10

@@ -239,7 +239,8 @@ cdef class XTCTrajectoryFile(object):
         """Open a GROMACS XTC file for reading/writing.
         """
         filename = os.fsdecode(filename)
-        cdef bytes encoded_filename = os.fsencode(filename)
+        # The Windows XDR backend still uses the narrow fopen interface.
+        cdef bytes encoded_filename = filename.encode('ascii') if os.name == 'nt' else os.fsencode(filename)
         if b'\0' in encoded_filename:
             raise ValueError('embedded null byte in filename')
         self.distance_unit = 'nanometers'
