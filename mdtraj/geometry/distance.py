@@ -92,8 +92,9 @@ def compute_distances_core(
         shape=(None, 2),
         warn_on_cast=False,
     )
-    if not np.all(np.logical_and(pairs < positions.shape[1], pairs >= 0)):
-        raise ValueError(f"atom_pairs must be between 0 and {positions.shape[0]}")
+    n_atoms = xyz.shape[1]
+    if not np.all(np.logical_and(pairs < n_atoms, pairs >= 0)):
+        raise ValueError(f"atom_pairs must contain indices in [0, {n_atoms})")
 
     if len(pairs) == 0:
         return np.zeros((len(xyz), 0), dtype=np.float32)
