@@ -78,6 +78,13 @@ def load_gro(filename, stride=None, atom_indices=None, frame=None, top=None):
     top : mdtraj.core.Topology, default=None
         if you give a topology as input the topology won't be parsed from the gro file
         it saves time if you have to parse a big number of files
+
+    Notes
+    -----
+    GRO files store atom names without an explicit element field. MDTraj
+    infers elements from those names, which can be ambiguous. For example,
+    a ligand atom named CL1 can be read as carbon. Pass a topology with the
+    correct elements using ``top`` when reliable element assignments are needed.
     """
 
     with GroTrajectoryFile(filename, "r", top=top) as f:
