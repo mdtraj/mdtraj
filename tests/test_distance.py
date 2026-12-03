@@ -50,10 +50,11 @@ class Test_Distance:
         b = compute_distances(self.ptraj, self.pairs, periodic=False, opt=False)
         eq(a, b)
 
-    def test_compute_distances_core_reports_atom_index_range(self):
+    @pytest.mark.parametrize("invalid_pair", [[0, 3], [-1, 0]])
+    def test_compute_distances_core_reports_atom_index_range(self, invalid_pair):
         positions = np.zeros((2, 3, 3), dtype=np.float32)
         with pytest.raises(ValueError, match=r"atom_pairs must contain indices in \[0, 3\)"):
-            compute_distances_core(positions, [[0, 3]])
+            compute_distances_core(positions, [invalid_pair])
         assert compute_distances_core(positions, [[0, 2]]).shape == (2, 1)
 
     def test_compute_distances_core_nonperiodic(self, gen_random_ptraj):
