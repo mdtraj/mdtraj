@@ -29,6 +29,19 @@ from mdtraj.formats import XTCTrajectoryFile
 from mdtraj.testing import eq
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The Windows XDR backend uses narrow file paths")
+def test_unicode_filename_roundtrip(tmp_path):
+    filename = tmp_path / "trajéctoire.xtc"
+    xyz = np.arange(18, dtype=np.float32).reshape((2, 3, 3)) / 10
+
+    with XTCTrajectoryFile(filename, "w") as handle:
+        handle.write(xyz)
+    with XTCTrajectoryFile(filename) as handle:
+        result, *_ = handle.read()
+
+    np.testing.assert_allclose(result, xyz, atol=1e-3)
+
+
 @pytest.fixture()
 def fn_xtc(get_fn):
     return get_fn("frame0.xtc")
