@@ -674,10 +674,11 @@ class Trajectory:
     A Trajectory represents a collection of one or more molecular structures,
     generally (but not necessarily) from a molecular dynamics trajectory. The
     Trajectory stores a number of fields describing the system through time,
-    including the cartesian coordinates of each atoms (``xyz``), the topology
+    including the cartesian coordinates of each atom (``xyz``), the topology
     of the molecular system (``topology``), and information about the
-    unitcell if appropriate (``unitcell_vectors``, ``unitcell_length``,
-    ``unitcell_angles``).
+    unit cell if appropriate. Pass ``unitcell_lengths`` and ``unitcell_angles``
+    to the constructor, or assign the ``unitcell_vectors`` property after
+    construction if you already have the cell vectors.
 
     A Trajectory should generally be constructed by loading a file from disk.
     Trajectories can be loaded from (and saved to) the PDB, XTC, TRR, DCD,
@@ -708,6 +709,15 @@ class Trajectory:
     >>> import numpy as np
     >>> t = md.load('trajectory.h5')
     >>> np.mean(np.sqrt(np.sum((t.xyz[:, 0, :] - t.xyz[:, 21, :])**2, axis=1)))
+
+    >>> # setting the periodic cell on an in-memory trajectory
+    >>> xyz = np.zeros((1, 1, 3))
+    >>> t = md.Trajectory(xyz, topology=None,
+    ...                   unitcell_lengths=[[2.0, 3.0, 4.0]],
+    ...                   unitcell_angles=[[90.0, 90.0, 90.0]])
+    >>> # when the cell is already represented by its vectors
+    >>> t = md.Trajectory(xyz, topology=None)
+    >>> t.unitcell_vectors = np.diag([2.0, 3.0, 4.0])[None, :, :]
 
     See Also
     --------
