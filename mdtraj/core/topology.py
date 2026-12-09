@@ -926,13 +926,7 @@ class Topology:
         residue._atoms.append(atom)
         return atom
 
-    def add_bond(
-        self,
-        atom1: Atom,
-        atom2: Atom,
-        type: Singleton | None = None,
-        order: int | None = None,
-    ) -> None:
+    def add_bond(self, atom1, atom2, type=None, order=None) -> int:
         """Create a new bond and add it to the Topology.
 
         Parameters
@@ -947,9 +941,15 @@ class Topology:
             Characteristic order of the bond if known, defaults None
         """
         if atom1.index < atom2.index:
-            self._bonds.append(Bond(atom1, atom2, type=type, order=order))
+            bond = Bond(atom1, atom2, type=type, order=order)
+            self._bonds.append(bond)
         else:
-            self._bonds.append(Bond(atom2, atom1, type=type, order=order))
+            bond = Bond(atom2, atom1, type=type, order=order)
+            self._bonds.append(bond)
+        bond_index = len(self._bonds) - 1
+        atom1.bonds.append(bond_index)
+        atom2.bonds.append(bond_index)
+        return bond_index
 
     def chain(self, index: int) -> Chain:
         """Get a specific chain by index.  These indices
@@ -1645,6 +1645,17 @@ class Residue:
         """
         return iter(self._atoms)
 
+    @property
+    def bonds(self):
+        """Iterator over all Bond index for all Atoms in the Residue.
+
+        Returns
+        -------
+        bonditer : listiterator
+            Iterator over all Bond index for all Atoms in the Residue.
+        """
+        return sorted({bond for atom in self._atoms for bond in atom.bonds})
+
     def atoms_by_name(self, name: str) -> Iterator[Atom]:
         """Iterator over all Atoms in the Residue with a specified name
 
@@ -1746,6 +1757,8 @@ class Atom:
         The element of the Atoms
     index : int
         The index of the Atom within its Topology
+    bonds : List[int]
+        The index of all bonds in which the Atom participate
     residue : mdtraj.topology.Residue
         The Residue this Atom belongs to
     serial : int
@@ -1771,6 +1784,8 @@ class Atom:
         self.element: md.element.Element = element
         # The index of the Atom within its Topology
         self.index: int = index
+        # The index of all bonds in which the Atom participate
+        self.bonds = []
         # The Residue this Atom belongs to
         self.residue: Residue = residue
         # The not-necessarily-contiguous "serial" number from the PDB spec
