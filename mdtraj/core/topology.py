@@ -50,7 +50,7 @@ import warnings
 import xml.etree.ElementTree as etree
 from collections import namedtuple
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from typing import TYPE_CHECKING, cast, List
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -1758,7 +1758,7 @@ class Atom:
     index : int
         The index of the Atom within its Topology
     bonds : List[int]
-        The index of all bonds in which the Atom participate 
+        The index of all bonds in which the Atom participate
     residue : mdtraj.topology.Residue
         The Residue this Atom belongs to
     serial : int
@@ -1784,7 +1784,7 @@ class Atom:
         self.element: md.element.Element = element
         # The index of the Atom within its Topology
         self.index: int = index
-        # The index of all bonds in which the Atom participate 
+        # The index of all bonds in which the Atom participate
         self.bonds = []
         # The Residue this Atom belongs to
         self.residue: Residue = residue
