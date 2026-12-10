@@ -190,7 +190,7 @@ class PDBxFile:
                 atomName = row[atomNameCol]
                 if atomName in atomReplacements:
                     atomName = atomReplacements[atomName]
-                atom = top.add_atom(atomName, element, res, row[atomIdCol])
+                atom = top.add_atom(atomName, element, res, int(row[atomIdCol]))
                 atomTable[atomKey] = atom
                 atomsInResidue.add(atomName)
             else:
