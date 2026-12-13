@@ -56,6 +56,7 @@ __all__ = ["shrake_rupley"]
 
 _ATOMIC_RADII = {
     "H": 0.120,
+    "D": 0.120,
     "He": 0.140,
     "Li": 0.076,
     "Be": 0.059,

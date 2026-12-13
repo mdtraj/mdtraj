@@ -234,3 +234,13 @@ def test_sasa_7(get_fn):
     # Nothing changes if you do "residue" mode bc only one atom is contributing
     SASA_resid1_HB3_per_residue = md.geometry.shrake_rupley(t, atom_indices=atoms_resid1_HB3, mode="residue")
     np.testing.assert_equal(SASA_resid1_HB3_per_atom[:, atoms_resid1_HB3[0]], SASA_resid1_HB3_per_residue[:, 1])
+
+
+def test_sasa_deuterium(get_fn):
+    # Deuterium has the same radius as hydrogen
+    t = md.load(get_fn("frame0.h5"))
+    expected = md.geometry.shrake_rupley(t)
+    for atom in t.top.atoms:
+        if atom.element.symbol == "H":
+            atom.element = md.element.deuterium
+    np.testing.assert_array_equal(md.geometry.shrake_rupley(t), expected)
