@@ -208,7 +208,7 @@ Array Metadata
 -  For arrays that contain numbers which have been rounded to a certain
    number of significant digits, creators shall declare the number of
    significant digits by setting the "least\_significant\_digit"
-   attribue, which should be a positive integer.
+   attribute, which should be a positive integer.
 
 
 Extended Arrays
