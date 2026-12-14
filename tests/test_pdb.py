@@ -147,6 +147,17 @@ def test_write_large_2(get_fn):
         traj.save(temp)
 
 
+@pytest.mark.parametrize("ending", ["", "\n", "   \r\n"])
+def test_conect_line_endings(ending):
+    lines = [
+        "ATOM      1  N   GLY A   1       0.000   0.000   0.000  1.00  0.00           N\n",
+        "ATOM      2  CA  GLY A   1       1.450   0.000   0.000  1.00  0.00           C\n",
+        "CONECT    1    2" + ending,
+    ]
+    pdb = PdbStructure(lines)
+    assert pdb.models[0].connects == [[1, 2]]
+
+
 def test_pdbstructure_0():
     pdb_lines = [
         "ATOM    188  N   CYS A  42      40.714  -5.292  12.123  1.00 11.29           N  ",

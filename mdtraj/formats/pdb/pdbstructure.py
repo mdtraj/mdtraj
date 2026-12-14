@@ -447,10 +447,11 @@ class PdbStructure:
 
                 case "CONECT":
                     atoms = []
-                    # :-1 to remove '\n' in the end so rstrip can work, -5 to leave space for +5 in the 'pos : pos+5'
-                    ll = len(pdb_line[:-1].rstrip(" ")) - 5
-
-                    for pos in [p for p in [6, 11, 16, 21, 26] if (p <= ll)]:
+                    # A final CONECT record need not end with a newline.
+                    length = len(pdb_line.rstrip())
+                    for pos in (6, 11, 16, 21, 26):
+                        if pos + 5 > length:
+                            break
                         atoms.append(_read_atom_number(pdb_line[pos : pos + 5], pdbstructure=self))
 
                     self._current_model.connects.append(atoms)
