@@ -28,6 +28,7 @@ DCD, PDB, and HDF5.
 
 # silence cython related numpy warnings, see github.com/numpy/numpy/pull/432
 import numpy as _  # noqa
+from mdtraj import core
 from mdtraj.core import element
 from mdtraj.core.topology import Amide, Aromatic, Double, Single, Topology, Triple
 from mdtraj.core.trajectory import (
