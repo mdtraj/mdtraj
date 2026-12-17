@@ -37,10 +37,19 @@ import numpy as np
 import pytest
 
 import mdtraj as md
+from mdtraj.scripts.mdconvert import convert
 from mdtraj.testing import eq
 
 on_win = sys.platform == "win32"
 on_py3 = sys.version_info >= (3, 0)
+
+
+def test_convert_triclinic_box():
+    """A 60-degree angle puts the second vector's x component in row 2."""
+    data = {"cell_lengths": np.array([[3.0, 2.0, 4.0]]), "cell_angles": np.array([[90.0, 90.0, 60.0]])}
+    box = convert(data, "nanometers", "nanometers", ["box"])["box"]
+    expected = [[[3, 0, 0], [1, np.sqrt(3), 0], [0, 0, 4]]]
+    np.testing.assert_allclose(box, expected, atol=1e-6)
 
 
 def test_index(h5traj):

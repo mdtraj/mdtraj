@@ -533,7 +533,7 @@ def convert(data, in_units, out_units, out_fields):
         elif "cell_angles" in data and "cell_lengths" in data:
             a, b, c = data["cell_lengths"].T
             alpha, beta, gamma = data["cell_angles"].T
-            data["box"] = np.dstack(
+            data["box"] = np.stack(
                 md.utils.unitcell.lengths_and_angles_to_box_vectors(
                     a,
                     b,
@@ -542,6 +542,7 @@ def convert(data, in_units, out_units, out_fields):
                     beta,
                     gamma,
                 ),
+                axis=1,
             )
             data["box"] = in_units_of(data["box"], in_units, out_units, inplace=True)
             del data["cell_lengths"]
