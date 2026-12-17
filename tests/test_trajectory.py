@@ -111,6 +111,9 @@ def test_box(get_fn):
     assert eq(np.array([90.0, 90.0, 90.0]), t.unitcell_angles[0])
     assert eq(np.array([1.0]), t.unitcell_volumes)
 
+    t.unitcell_vectors = np.zeros((1, 3, 3), dtype=np.float16)
+    assert t.unitcell_vectors is None
+
 
 def test_load_pdb_box(get_fn):
     t = md.load(get_fn("native2.pdb"), no_boxchk=True)
@@ -1075,3 +1078,122 @@ def test_add_remove_atoms(get_fn):
     roundtrip_atoms = list(top.atoms)[:]
     # Ensure the atoms are the same after a round trip of adding / deleting
     assert old_atoms == roundtrip_atoms
+
+
+def test_superpose_unitcell_orientation():
+    xyz = np.array([[[0, 0, 0], [1, 0, 0], [0, 0.7, 0], [0, 0, 0.9]]])
+    box = np.array([np.diag([3.0, 4.0, 5.0])])
+    rotate_z = np.array([[0.6, 0.8, 0], [-0.8, 0.6, 0], [0, 0, 1]])
+    rotate_x = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]])
+    original = md.Trajectory(xyz, topology=None)
+    original.unitcell_vectors = box
+    mobile = original[:]
+
+    # Two rotations about different axes make the order of composition observable.
+    mobile.superpose(md.Trajectory(xyz @ rotate_z, topology=None), parallel=False)
+    mobile.superpose(md.Trajectory(xyz @ rotate_z @ rotate_x, topology=None), parallel=False)
+
+    expected = box @ rotate_z @ rotate_x
+    np.testing.assert_allclose(mobile.unitcell_vectors, expected, atol=1e-6)
+    np.testing.assert_allclose(mobile.unitcell_lengths, original.unitcell_lengths)
+    np.testing.assert_allclose(mobile.unitcell_angles, original.unitcell_angles)
+
+    joined = original.join(mobile)
+    np.testing.assert_allclose(joined.unitcell_vectors[0], box[0], atol=1e-6)
+    np.testing.assert_allclose(joined[1].atom_slice([0, 1]).unitcell_vectors, expected, atol=1e-6)
+
+    mobile.unitcell_vectors = box
+    np.testing.assert_allclose(mobile.unitcell_vectors, box, atol=1e-6)
+
+
+@pytest.fixture
+def periodic_fit():
+    # Align the first four atoms. The fifth is 0.2 nm from atom 0 across the x boundary.
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 0.7, 0], [0, 0, 0.9], [2.8, 0, 0]])
+    rotation = np.array([[0.6, 0.8, 0], [-0.8, 0.6, 0], [0, 0, 1]])
+    traj = md.Trajectory(np.tile(xyz, (6, 1, 1)), topology=None)
+    traj.unitcell_vectors = np.tile(3 * np.eye(3), (len(traj), 1, 1))
+    reference = md.Trajectory(xyz @ rotation, topology=None)
+    return traj, reference
+
+
+@pytest.mark.parametrize("align_view", [True, False], ids=["align-view", "align-parent"])
+@pytest.mark.parametrize("reset_box", [False, True], ids=["original-cell", "reassigned-cell"])
+def test_superpose_shared_unitcell(periodic_fit, align_view, reset_box):
+    parent, reference = periodic_fit
+    original = parent[0]
+    view = parent.slice(slice(1, 3), copy=False)
+    if reset_box:
+        # Writing back an unchanged cell should preserve the view.
+        view.unitcell_vectors = view.unitcell_vectors
+    assert np.shares_memory(parent.xyz, view.xyz)
+    mobile, other = (view, parent) if align_view else (parent, view)
+
+    mobile.superpose(reference, atom_indices=range(4), parallel=False)
+    np.testing.assert_allclose(view.xyz[0], reference.xyz[0], atol=1e-6)
+    np.testing.assert_allclose(parent.unitcell_vectors[1:3], view.unitcell_vectors, atol=1e-6)
+    np.testing.assert_allclose(md.compute_distances(other, [[0, 4]]), 0.2, atol=1e-6)
+
+    # Rotate back through the other object, using the same shared frames.
+    other.superpose(original, atom_indices=range(4), parallel=False)
+    np.testing.assert_allclose(view.unitcell_vectors[0], original.unitcell_vectors[0], atol=1e-6)
+    np.testing.assert_allclose(md.compute_distances(mobile, [[0, 4]]), 0.2, atol=1e-6)
+
+
+def _copy_view_coordinates(parent):
+    view = parent.slice(slice(1, 3), copy=False)
+    view.xyz = view.xyz.copy()
+    return view
+
+
+def _slice_view_atoms(parent):
+    view = parent.slice(slice(1, 3), copy=False)
+    return view.atom_slice(range(parent.n_atoms), inplace=True)
+
+
+@pytest.mark.parametrize(
+    "make_child",
+    [
+        pytest.param(lambda t: t[:], id="copy"),
+        pytest.param(lambda t: t.slice(slice(None, None, 2), copy=False), id="noncontiguous-slice"),
+        pytest.param(lambda t: t.stack(t), id="stack"),
+        pytest.param(lambda t: t.smooth(width=5), id="smooth"),
+        _copy_view_coordinates,
+        _slice_view_atoms,
+    ],
+)
+def test_superpose_independent_unitcell(periodic_fit, make_child):
+    parent, reference = periodic_fit
+    original = parent[0]
+    parent.superpose(reference, atom_indices=range(4), parallel=False)
+    before = parent.unitcell_vectors
+    child = make_child(parent)
+    assert not np.shares_memory(parent.xyz, child.xyz)
+
+    child.superpose(original, atom_indices=range(4), parallel=False)
+    np.testing.assert_allclose(parent.unitcell_vectors, before, atol=1e-6)
+    np.testing.assert_allclose(md.compute_distances(child, [[0, 4]]), 0.2, atol=1e-6)
+
+
+@pytest.mark.parametrize("field", ["unitcell_vectors", "unitcell_lengths", "unitcell_angles"])
+@pytest.mark.parametrize("clear_view", [True, False], ids=["clear-view", "clear-parent"])
+def test_superpose_after_clearing_shared_cell(periodic_fit, field, clear_view):
+    parent, reference = periodic_fit
+    view = parent.slice(1, copy=False)
+    mobile, other = (view, parent) if clear_view else (parent, view)
+    setattr(mobile, field, None)
+
+    mobile.superpose(reference, atom_indices=range(4), parallel=False)
+    np.testing.assert_allclose(md.compute_distances(other, [[0, 4]]), 0.2, atol=1e-6)
+
+
+def test_superpose_after_replacing_shared_cell(periodic_fit):
+    parent, reference = periodic_fit
+    before = parent.xyz.copy()
+    view = parent.slice(1, copy=False)
+    view.unitcell_vectors = np.array([np.diag([4.0, 3.0, 3.0])])
+
+    view.superpose(reference, atom_indices=range(4), parallel=False)
+    np.testing.assert_array_equal(parent.xyz, before)
+    np.testing.assert_allclose(md.compute_distances(parent, [[0, 4]]), 0.2, atol=1e-6)
+    np.testing.assert_allclose(md.compute_distances(view, [[0, 4]]), 1.2, atol=1e-6)

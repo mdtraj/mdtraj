@@ -25,6 +25,7 @@ import numpy as np
 
 from mdtraj.geometry import _geometry, distance
 from mdtraj.utils import ensure_type
+from mdtraj.utils.unitcell import _prepare_unitcell
 
 __all__ = ["compute_angles"]
 
@@ -75,34 +76,14 @@ def compute_angles(traj, angle_indices, periodic=True, opt=True):
         return np.zeros((len(xyz), 0), dtype=np.float32)
 
     out = np.zeros((xyz.shape[0], triplets.shape[0]), dtype=np.float32)
-    if periodic is True and traj._have_unitcell:
-        box = ensure_type(
-            traj.unitcell_vectors,
-            dtype=np.float32,
-            ndim=3,
-            name="unitcell_vectors",
-            shape=(len(xyz), 3, 3),
-            warn_on_cast=False,
-        )
-
-        if opt:
-            orthogonal = np.allclose(traj.unitcell_angles, 90)
-            _geometry._angle_mic(
-                xyz,
-                triplets,
-                box.transpose(0, 2, 1).copy(),
-                out,
-                orthogonal,
-            )
-            return out
-        else:
-            _angle(traj, triplets, periodic, out)
-            return out
-
-    if opt:
-        _geometry._angle(xyz, triplets, out)
-    else:
+    if not opt:
         _angle(traj, triplets, periodic, out)
+    elif periodic and traj._have_unitcell:
+        xyz, box, _ = _prepare_unitcell(xyz, traj.unitcell_vectors)
+        orthogonal = np.allclose(traj.unitcell_angles, 90)
+        _geometry._angle_mic(xyz, triplets, box.mT.copy(), out, orthogonal)
+    else:
+        _geometry._angle(xyz, triplets, out)
     return out
 
 

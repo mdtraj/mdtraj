@@ -66,6 +66,7 @@ from mdtraj.utils import (
     in_units_of,
     lengths_and_angles_to_box_vectors,
 )
+from mdtraj.utils.unitcell import _canonicalize_box, _prepare_unitcell
 
 __all__ = [
     "open",
@@ -732,6 +733,13 @@ class Trajectory:
     # (thus why I make it private)
     _distance_unit = "nanometers"
 
+    # Store orientation separately from the mutable lengths and angles.
+    # Older pickled trajectories also use the canonical orientation.
+    _unitcell_lengths = None
+    _unitcell_angles = None
+    _unitcell_rotation = None
+    _xyz_shared = False
+
     @property
     def topology(self):
         """Topology of the system, describing the organization of atoms into residues, bonds, etc
@@ -856,59 +864,68 @@ class Trajectory:
 
         self._time = value
 
+    def _set_unitcell(self, lengths, angles, rotation=None):
+        """Keep the cell orientation and coordinates together across shared slices."""
+        has_cell = lengths is not None and angles is not None
+        if not has_cell:
+            rotation = None
+
+        # Superpose updates both arrays in place. Once a view has its own
+        # orientation it must also own its coordinates.
+        if self._xyz_shared and (has_cell != self._have_unitcell or rotation is not self._unitcell_rotation):
+            self.xyz = self.xyz.copy()
+
+        self._unitcell_lengths = lengths
+        self._unitcell_angles = angles
+        self._unitcell_rotation = rotation
+
+    def _cell_rotations(self):
+        """Return one orientation per frame, including unrotated frames."""
+        if self._unitcell_rotation is None:
+            return np.broadcast_to(np.eye(3, dtype=np.float32), (len(self), 3, 3))
+        return self._unitcell_rotation
+
     @property
     def unitcell_vectors(self):
-        """The vectors that define the shape of the unit cell in each frame
+        """The three unit cell vectors in each frame, in nanometers.
 
         Returns
         -------
-        vectors : np.ndarray, shape(n_frames, 3, 3)
-            Vectors defining the shape of the unit cell in each frame.
-            The semantics of this array are that the shape of the unit cell
-            in frame ``i`` are given by the three vectors, ``value[i, 0, :]``,
-            ``value[i, 1, :]``, and ``value[i, 2, :]``.
+        vectors : np.ndarray, shape=(n_frames, 3, 3), or None
+            Each row of ``vectors[i]`` is one cell vector in the same coordinate
+            system as ``xyz[i]``.
         """
-        if self._unitcell_lengths is None or self._unitcell_angles is None:
+        if not self._have_unitcell:
             return None
 
-        v1, v2, v3 = lengths_and_angles_to_box_vectors(
-            self._unitcell_lengths[:, 0],  # a
-            self._unitcell_lengths[:, 1],  # b
-            self._unitcell_lengths[:, 2],  # c
-            self._unitcell_angles[:, 0],  # alpha
-            self._unitcell_angles[:, 1],  # beta
-            self._unitcell_angles[:, 2],  # gamma
-        )
-        return np.swapaxes(np.dstack((v1, v2, v3)), 1, 2)
+        a, b, c = self._unitcell_lengths.T
+        alpha, beta, gamma = self._unitcell_angles.T
+        vectors = np.stack(lengths_and_angles_to_box_vectors(a, b, c, alpha, beta, gamma), axis=1)
+        if self._unitcell_rotation is not None:
+            vectors = vectors @ self._unitcell_rotation
+        return vectors
 
     @unitcell_vectors.setter
     def unitcell_vectors(self, vectors):
-        """Set the three vectors that define the shape of the unit cell
-
-        Parameters
-        ----------
-        vectors : tuple of three arrays, each of shape=(n_frames, 3)
-            The semantics of this array are that the shape of the unit cell
-            in frame ``i`` are given by the three vectors, ``value[i, 0, :]``,
-            ``value[i, 1, :]``, and ``value[i, 2, :]``.
-        """
+        if vectors is not None:
+            vectors = np.asarray(vectors, dtype=np.float32)
         if vectors is None or np.all(np.abs(vectors) < 1e-15):
-            self._unitcell_lengths = None
-            self._unitcell_angles = None
+            self._set_unitcell(None, None)
             return
 
-        if not len(vectors) == len(self):
+        if len(vectors) != len(self):
             raise TypeError(
                 "unitcell_vectors must be the same length as the trajectory. you provided %s" % str(vectors),
             )
+        if self._xyz_shared and np.array_equal(vectors, self.unitcell_vectors):
+            return
 
-        v1 = vectors[:, 0, :]
-        v2 = vectors[:, 1, :]
-        v3 = vectors[:, 2, :]
-        a, b, c, alpha, beta, gamma = box_vectors_to_lengths_and_angles(v1, v2, v3)
-
-        self._unitcell_lengths = np.vstack((a, b, c)).T
-        self._unitcell_angles = np.vstack((alpha, beta, gamma)).T
+        a, b, c = vectors.swapaxes(0, 1)
+        parameters = box_vectors_to_lengths_and_angles(a, b, c)
+        lengths = np.column_stack(parameters[:3])
+        angles = np.column_stack(parameters[3:])
+        _, rotation = _canonicalize_box(vectors)
+        self._set_unitcell(lengths, angles, rotation)
 
     @property
     def unitcell_volumes(self):
@@ -920,10 +937,9 @@ class Trajectory:
             Volumes of the unit cell in each frame, in nanometers^3, or None
             if the Trajectory contains no unitcell information.
         """
-        if self.unitcell_lengths is not None:
-            return np.array(list(map(np.linalg.det, self.unitcell_vectors)), dtype=np.float64)
-        else:
+        if not self._have_unitcell:
             return None
+        return np.abs(np.linalg.det(self.unitcell_vectors)).astype(np.float64)
 
     @property
     def unitcell_lengths(self):
@@ -952,48 +968,27 @@ class Trajectory:
         """
         return self._unitcell_angles
 
-    @unitcell_lengths.setter
-    def unitcell_lengths(self, value):
-        """Set the lengths that define the shape of the unit cell in each frame
-
-        Parameters
-        ----------
-        value : np.ndarray, shape=(n_frames, 3)
-            The distances ``a``, ``b``, and ``c`` that define the shape of the
-            unit cell in each frame, or None
-        """
-        self._unitcell_lengths = ensure_type(
+    def _validate_cell_parameters(self, value, name):
+        return ensure_type(
             value,
             np.float32,
             2,
-            "unitcell_lengths",
+            name,
             can_be_none=True,
             shape=(len(self), 3),
             warn_on_cast=False,
             add_newaxis_on_deficient_ndim=True,
         )
+
+    @unitcell_lengths.setter
+    def unitcell_lengths(self, value):
+        lengths = self._validate_cell_parameters(value, "unitcell_lengths")
+        self._set_unitcell(lengths, self._unitcell_angles, self._unitcell_rotation)
 
     @unitcell_angles.setter
     def unitcell_angles(self, value):
-        """Set the lengths that define the shape of the unit cell in each frame
-
-        Parameters
-        ----------
-        value : np.ndarray, shape=(n_frames, 3)
-            The angles ``alpha``, ``beta`` and ``gamma`` that define the
-            shape of the unit cell in each frame. The angles should be in
-            degrees.
-        """
-        self._unitcell_angles = ensure_type(
-            value,
-            np.float32,
-            2,
-            "unitcell_angles",
-            can_be_none=True,
-            shape=(len(self), 3),
-            warn_on_cast=False,
-            add_newaxis_on_deficient_ndim=True,
-        )
+        angles = self._validate_cell_parameters(value, "unitcell_angles")
+        self._set_unitcell(self._unitcell_lengths, angles, self._unitcell_rotation)
 
     @property
     def xyz(self):
@@ -1025,6 +1020,11 @@ class Trajectory:
             warn_on_cast=False,
             add_newaxis_on_deficient_ndim=True,
         )
+        # Replacing the coordinate buffer breaks any shared frame views.
+        if self._xyz_shared and not np.shares_memory(self._xyz, value):
+            if self._unitcell_rotation is not None:
+                self._unitcell_rotation = self._unitcell_rotation.copy()
+            self._xyz_shared = False
         self._xyz = value
         self._rmsd_traces = None
 
@@ -1061,6 +1061,11 @@ class Trajectory:
             hash_value ^= _hash_numpy_array(self._unitcell_lengths)
         if self._unitcell_angles is not None:
             hash_value ^= _hash_numpy_array(self._unitcell_angles)
+        # An identity fit can make the implicit identity explicit or flip
+        # the sign of zero. Neither changes the orientation.
+        rotation = self._unitcell_rotation
+        if rotation is not None and np.any(rotation != np.eye(3)):
+            hash_value ^= hash(np.where(rotation == 0, 0, rotation).tobytes())
         return hash_value
 
     def __eq__(self, other):
@@ -1088,7 +1093,10 @@ class Trajectory:
         ref_atom_indices=None,
         parallel=True,
     ):
-        """Superpose each conformation in this trajectory upon a reference
+        """Superpose each conformation in this trajectory upon a reference.
+
+        Unit cell vectors, when present, rotate with the coordinates. Formats
+        that store only cell lengths and angles cannot retain this orientation.
 
         Parameters
         ----------
@@ -1149,7 +1157,7 @@ class Trajectory:
         self_g = np.einsum("ijk,ijk->i", self_align_xyz, self_align_xyz)
         ref_g = np.einsum("ijk,ijk->i", ref_align_xyz, ref_align_xyz)
 
-        _rmsd.superpose_atom_major(
+        rotations = _rmsd.superpose_atom_major(
             ref_align_xyz,
             self_align_xyz,
             ref_g,
@@ -1170,6 +1178,12 @@ class Trajectory:
 
         self_displace_xyz += ref_offset
         self.xyz = self_displace_xyz
+        if self._have_unitcell:
+            # Cell vectors rotate about the origin, without either translation.
+            if self._unitcell_rotation is None:
+                self._unitcell_rotation = rotations
+            else:
+                self._unitcell_rotation[...] = self._unitcell_rotation @ rotations
         return self
 
     def join(self, other, check_topology=True, discard_overlapping_frames=False):
@@ -1238,13 +1252,16 @@ class Trajectory:
 
         # use this syntax so that if you subclass Trajectory,
         # the subclass's join() will return an instance of the subclass
-        return self.__class__(
+        result = self.__class__(
             xyz,
             deepcopy(self._topology),
             time=time,
             unitcell_lengths=lengths,
             unitcell_angles=angles,
         )
+        if any(t._unitcell_rotation is not None for t in trajectories):
+            result._unitcell_rotation = np.concatenate([t._cell_rotations() for t in trajectories])
+        return result
 
     def stack(self, other, keep_resSeq=True):
         """Stack two trajectories along the atom axis
@@ -1294,13 +1311,16 @@ class Trajectory:
             topology = None
 
         xyz = np.hstack((self.xyz, other.xyz))
-        return self.__class__(
+        result = self.__class__(
             xyz=xyz,
             topology=topology,
             unitcell_angles=self.unitcell_angles,
             unitcell_lengths=self.unitcell_lengths,
             time=self.time,
         )
+        if self._unitcell_rotation is not None:
+            result._unitcell_rotation = self._unitcell_rotation.copy()
+        return result
 
     def __getitem__(self, key):
         "Get a slice of this trajectory"
@@ -1320,7 +1340,9 @@ class Trajectory:
         copy : bool, default=True
             Copy the arrays after slicing. If you set this to false, then if
             you modify a slice, you'll modify the original array since they
-            point to the same data.
+            point to the same data. Noncontiguous coordinates require a copy.
+            Replacing the cell vectors or adding or removing a cell detaches
+            shared coordinates so that future rotations remain consistent.
         """
         xyz = self.xyz[key]
         time = self.time[key]
@@ -1355,6 +1377,17 @@ class Trajectory:
             unitcell_angles=unitcell_angles,
         )
 
+        # The constructor copies noncontiguous slices even with copy=False.
+        if not copy and np.shares_memory(self.xyz, newtraj.xyz):
+            self._xyz_shared = newtraj._xyz_shared = True
+            if self._have_unitcell and self._unitcell_rotation is None:
+                # Both trajectories need a writable rotation for the first fit.
+                self._unitcell_rotation = self._cell_rotations().copy()
+
+        if self._unitcell_rotation is not None:
+            rotation = self._unitcell_rotation[key].reshape(-1, 3, 3)
+            newtraj._unitcell_rotation = rotation if newtraj._xyz_shared else rotation.copy()
+
         if rmsd_traces is not None:
             newtraj._rmsd_traces = rmsd_traces
 
@@ -1383,7 +1416,6 @@ class Trajectory:
         # center_conformations, and no other methods should really touch it.
         self._rmsd_traces = None
 
-        # box has no default, it'll just be none normally
         self.unitcell_lengths = unitcell_lengths
         self.unitcell_angles = unitcell_angles
 
@@ -2189,7 +2221,7 @@ class Trajectory:
         if inplace:
             if self._topology is not None:
                 self._topology = topology
-            self._xyz = xyz
+            self.xyz = xyz
 
             return self
 
@@ -2199,13 +2231,16 @@ class Trajectory:
             unitcell_angles = self._unitcell_angles.copy()
         time = self._time.copy()
 
-        return Trajectory(
+        result = Trajectory(
             xyz=xyz,
             topology=topology,
             time=time,
             unitcell_lengths=unitcell_lengths,
             unitcell_angles=unitcell_angles,
         )
+        if self._unitcell_rotation is not None:
+            result._unitcell_rotation = self._unitcell_rotation.copy()
+        return result
 
     def remove_solvent(self, exclude=None, inplace=False):
         """
@@ -2310,13 +2345,16 @@ class Trajectory:
                 xyz[:, i, j] = output[(pad - 1) : -(pad - 1)]
 
         if not inplace:
-            return Trajectory(
+            result = Trajectory(
                 xyz=xyz,
                 topology=self.topology,
                 time=self.time,
                 unitcell_lengths=self.unitcell_lengths,
                 unitcell_angles=self.unitcell_angles,
             )
+            if self._unitcell_rotation is not None:
+                result._unitcell_rotation = self._unitcell_rotation.copy()
+            return result
 
         self.xyz = xyz
 
@@ -2465,21 +2503,16 @@ class Trajectory:
         if unitcell_vectors is None:
             raise ValueError("This Trajectory does not define a periodic unit cell")
 
-        if inplace:
-            result = self
-        else:
-            # This slice-based assignment ensures all numpy arrays in result
-            #  are copies, not views, of the corresponding items in self:
-            result = self[:]
+        result = self if inplace else self[:]
 
         if sorted_bonds is None:
             sorted_bonds = self._sort_bonds()
 
-        box = np.asarray(result.unitcell_vectors, order="c")
-        _geometry.whole_molecules(result.xyz, box, sorted_bonds)
-        if not inplace:
-            return result
-        return self
+        xyz, box, rotation = _prepare_unitcell(result.xyz, unitcell_vectors)
+        _geometry.whole_molecules(xyz, box, sorted_bonds)
+        if rotation is not None:
+            result.xyz[:] = xyz @ rotation
+        return result
 
     def image_molecules(
         self,
@@ -2569,23 +2602,20 @@ class Trajectory:
         ]
         other_molecules_atom_indices = [np.fromiter((a.index for a in mol), dtype=np.int32) for mol in other_molecules]
 
-        if inplace:
-            result = self
-        else:
-            result = self[:]
+        result = self if inplace else self[:]
         if make_whole and sorted_bonds is None:
             sorted_bonds = self._sort_bonds(extra_bonds=anchor_bridge_bonds)
         elif not make_whole:
             sorted_bonds = None
 
-        box = np.asarray(result.unitcell_vectors, order="c")
+        xyz, box, rotation = _prepare_unitcell(result.xyz, unitcell_vectors)
         _geometry.image_molecules(
-            result.xyz,
+            xyz,
             box,
             anchor_molecules_atom_indices,
             other_molecules_atom_indices,
             sorted_bonds,
         )
-        if not inplace:
-            return result
-        return self
+        if rotation is not None:
+            result.xyz[:] = xyz @ rotation
+        return result

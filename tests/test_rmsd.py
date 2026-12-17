@@ -332,3 +332,27 @@ def test_superpose_with_empty_atom_raises_exception():
 
     # Coordinates should be finite after superposing
     assert np.all(np.isfinite(traj.xyz))
+
+
+@pytest.mark.parametrize("rotated", [False, True], ids=["axis-aligned", "rotated"])
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_identity_superpose_preserves_hash_and_equality(rotated, dtype):
+    # A centered tetrahedron makes the identity fit exact even in single precision.
+    xyz = np.array([[[1, 1, 1], [-1, -1, 1], [1, -1, -1], [-1, 1, -1]]], dtype=np.float32)
+    original = md.Trajectory(xyz, topology=None)
+    rotation = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]], dtype=np.float32)
+    box = np.array([np.diag([3, 4, 5])], dtype=np.float32)
+    original.unitcell_vectors = (box @ rotation if rotated else box).astype(dtype)
+    mobile = original[:]
+    assert mobile == original
+
+    mobile.superpose(original, parallel=False)
+
+    np.testing.assert_array_equal(mobile.xyz, original.xyz)
+    np.testing.assert_array_equal(mobile.unitcell_vectors, original.unitcell_vectors)
+    assert hash(mobile) == hash(original)
+    assert mobile == original
+
+    # Changing only the cell orientation must still affect equality.
+    mobile.unitcell_vectors = original.unitcell_vectors @ rotation
+    assert mobile != original

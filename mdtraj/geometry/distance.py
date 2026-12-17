@@ -24,7 +24,7 @@
 import numpy as np
 
 from mdtraj.utils import ensure_type
-from mdtraj.utils.unitcell import box_vectors_to_lengths_and_angles
+from mdtraj.utils.unitcell import _canonicalize_box, _prepare_unitcell, box_vectors_to_lengths_and_angles
 
 from . import _geometry
 
@@ -98,45 +98,23 @@ def compute_distances_core(
     if len(pairs) == 0:
         return np.zeros((len(xyz), 0), dtype=np.float32)
 
-    if periodic and (unitcell_vectors is not None):
-        box = ensure_type(
-            unitcell_vectors,
-            dtype=np.float32,
-            ndim=3,
-            name="unitcell_vectors",
-            shape=(len(xyz), 3, 3),
-            warn_on_cast=False,
-        )
+    if periodic and unitcell_vectors is not None:
+        xyz, box, _ = _prepare_unitcell(xyz, unitcell_vectors)
+        a, b, c = box.swapaxes(0, 1)
+        angles = box_vectors_to_lengths_and_angles(a, b, c)[3:]
+        orthogonal = np.allclose(angles, 90)
+        if not opt:
+            return _distance_mic(xyz, pairs, box.mT, orthogonal)
 
-        # convert to angles
-        _, _, _, alpha, beta, gamma = box_vectors_to_lengths_and_angles(
-            unitcell_vectors[:, 0, :],
-            unitcell_vectors[:, 1, :],
-            unitcell_vectors[:, 2, :],
-        )
-        orthogonal = np.allclose(alpha, 90) and np.allclose(beta, 90) and np.allclose(gamma, 90)
-
-        if opt:
-            out = np.empty((xyz.shape[0], pairs.shape[0]), dtype=np.float32)
-            _geometry._dist_mic(
-                xyz,
-                pairs,
-                box.transpose(0, 2, 1).copy(),
-                out,
-                orthogonal,
-            )
-            return out
-
-        else:
-            return _distance_mic(xyz, pairs, box.transpose(0, 2, 1), orthogonal)
-
-    # either there are no unitcell vectors or they dont want to use them
-    if opt:
-        out = np.empty((xyz.shape[0], pairs.shape[0]), dtype=np.float32)
-        _geometry._dist(xyz, pairs, out)
+        out = np.empty((len(xyz), len(pairs)), dtype=np.float32)
+        _geometry._dist_mic(xyz, pairs, box.mT.copy(), out, orthogonal)
         return out
-    else:
+
+    if not opt:
         return _distance(xyz, pairs)
+    out = np.empty((len(xyz), len(pairs)), dtype=np.float32)
+    _geometry._dist(xyz, pairs, out)
+    return out
 
 
 def compute_distances(traj, atom_pairs, periodic=True, opt=True):
@@ -166,7 +144,7 @@ def compute_distances(traj, atom_pairs, periodic=True, opt=True):
     return compute_distances_core(
         traj.xyz,
         atom_pairs,
-        unitcell_vectors=traj.unitcell_vectors,
+        unitcell_vectors=traj.unitcell_vectors if periodic else None,
         periodic=periodic,
         opt=opt,
     )
@@ -196,6 +174,7 @@ def compute_distances_t(traj, atom_pairs, time_pairs, periodic=True, opt=True):
     -------
     distances : np.ndarray, shape=(num_times, num_atom_pairs), dtype=float
         The distance between each pair of atoms at t=t1 and t=t2.
+        Periodic distances use the unit cell at t1 for both atoms.
     """
     xyz = ensure_type(
         traj.xyz,
@@ -240,35 +219,39 @@ def compute_distances_t(traj, atom_pairs, time_pairs, periodic=True, opt=True):
             shape=(len(xyz), 3, 3),
             warn_on_cast=False,
         )
+        box, rotation = _canonicalize_box(box)
         orthogonal = np.allclose(traj.unitcell_angles, 90)
-        if opt:
-            out = np.empty((times.shape[0], pairs.shape[0]), dtype=np.float32)
-            _geometry._dist_mic_t(
-                xyz,
-                pairs,
-                times,
-                box.transpose(0, 2, 1).copy(),
-                out,
-                orthogonal,
-            )
-            out = out.reshape((times.shape[0], pairs.shape[0]))
-            return out
-        else:
-            return _distance_mic_t(
-                xyz,
-                pairs,
-                times,
-                box.transpose(0, 2, 1),
-                orthogonal,
-            )
+        if not opt:
+            return _distance_mic_t(xyz, pairs, times, box.mT, orthogonal, rotation)
 
-    # either there are no unitcell vectors or they dont want to use them
-    if opt:
-        out = np.empty((times.shape[0], pairs.shape[0]), dtype=np.float32)
-        _geometry._dist_t(xyz, pairs, times, out)
+        out = np.empty((len(times), len(pairs)), dtype=np.float32)
+        if rotation is None:
+            _geometry._dist_mic_t(xyz, pairs, times, box.mT.copy(), out, orthogonal)
+        else:
+            _distances_in_rotated_cells(xyz, pairs, times, box, rotation, out, orthogonal)
         return out
-    else:
+
+    if not opt:
         return _distance_t(xyz, pairs, times)
+    out = np.empty((len(times), len(pairs)), dtype=np.float32)
+    _geometry._dist_t(xyz, pairs, times, out)
+    return out
+
+
+def _distances_in_rotated_cells(xyz, pairs, times, box, rotation, out, orthogonal):
+    """Express both frames in the first frame's cell before comparing them."""
+    # For sparse selections, rotate only the atoms used by the pairs.
+    atoms = slice(None)
+    if pairs.size < xyz.shape[1]:
+        atoms, indices = np.unique(pairs, return_inverse=True)
+        pairs = indices.reshape(pairs.shape).astype(np.int32)
+
+    frame_pair = np.array([[0, 1]], dtype=np.int32)
+    for i, (first, second) in enumerate(times):
+        frames = np.stack((xyz[first, atoms], xyz[second, atoms]))
+        frames = frames @ rotation[first].T
+        cell = box[first : first + 1].mT.copy()
+        _geometry._dist_mic_t(frames, pairs, frame_pair, cell, out[i : i + 1], orthogonal)
 
 
 def compute_displacements(traj, atom_pairs, periodic=True, opt=True):
@@ -316,29 +299,15 @@ def compute_displacements(traj, atom_pairs, periodic=True, opt=True):
         return np.zeros((len(xyz), 0, 3), dtype=np.float32)
 
     if periodic and traj._have_unitcell:
-        box = ensure_type(
-            traj.unitcell_vectors,
-            dtype=np.float32,
-            ndim=3,
-            name="unitcell_vectors",
-            shape=(len(xyz), 3, 3),
-            warn_on_cast=False,
-        )
+        xyz, box, rotation = _prepare_unitcell(xyz, traj.unitcell_vectors)
         orthogonal = np.allclose(traj.unitcell_angles, 90)
         if opt:
             out = np.empty((xyz.shape[0], pairs.shape[0], 3), dtype=np.float32)
-            _geometry._dist_mic_displacement(
-                xyz,
-                pairs,
-                box.transpose(0, 2, 1).copy(),
-                out,
-                orthogonal,
-            )
-            return out
+            _geometry._dist_mic_displacement(xyz, pairs, box.mT.copy(), out, orthogonal)
         else:
-            return _displacement_mic(xyz, pairs, box.transpose(0, 2, 1), orthogonal)
+            out = _displacement_mic(xyz, pairs, box.mT, orthogonal)
+        return out if rotation is None else out @ rotation
 
-    # either there are no unitcell vectors or they dont want to use them
     if opt:
         out = np.empty((xyz.shape[0], pairs.shape[0], 3), dtype=np.float32)
         _geometry._dist_displacement(xyz, pairs, out)
@@ -455,14 +424,7 @@ def find_closest_contact(traj, group1, group2, frame=0, periodic=True):
         warn_on_cast=False,
     )
     if periodic and traj._have_unitcell:
-        box = ensure_type(
-            traj.unitcell_vectors,
-            dtype=np.float32,
-            ndim=3,
-            name="unitcell_vectors",
-            shape=(len(traj.xyz), 3, 3),
-            warn_on_cast=False,
-        )[frame]
+        xyz, box, _ = _prepare_unitcell(xyz, traj.unitcell_vectors[frame])
     else:
         box = None
     return _geometry._find_closest_contact(xyz, atoms1, atoms2, box)
@@ -534,7 +496,7 @@ def _distance_mic(xyz, pairs, box_vectors, orthogonal):
     return out
 
 
-def _distance_mic_t(xyz, pairs, times, box_vectors, orthogonal):
+def _distance_mic_t(xyz, pairs, times, box_vectors, orthogonal, rotation=None):
     """Distance between pairs of points between specified frames under the minimum image
     convention for periodic boundary conditions.
 
@@ -548,6 +510,8 @@ def _distance_mic_t(xyz, pairs, times, box_vectors, orthogonal):
         bv1, bv2, bv3 = _reduce_box_vectors(box_vectors[a].T)
         for j, (c, d) in enumerate(pairs):
             r12 = xyz[a, c] - xyz[b, d]
+            if rotation is not None:
+                r12 = r12 @ rotation[a].T
             r12 -= bv3 * round(r12[2] / bv3[2])
             r12 -= bv2 * round(r12[1] / bv2[1])
             r12 -= bv1 * round(r12[0] / bv1[0])

@@ -27,6 +27,7 @@ import numpy as np
 
 from mdtraj.geometry import _geometry, distance
 from mdtraj.utils import ensure_type
+from mdtraj.utils.unitcell import _prepare_unitcell
 
 __all__ = [
     "compute_dihedrals",
@@ -136,32 +137,17 @@ def compute_dihedrals(traj, indices, periodic=True, opt=True):
         return np.zeros((len(xyz), 0), dtype=np.float32)
 
     out = np.zeros((xyz.shape[0], quartets.shape[0]), dtype=np.float32)
-    if periodic and traj._have_unitcell:
-        box = ensure_type(
-            traj.unitcell_vectors,
-            dtype=np.float32,
-            ndim=3,
-            name="unitcell_vectors",
-            shape=(len(xyz), 3, 3),
-        )
-        if opt:
-            orthogonal = np.allclose(traj.unitcell_angles, 90)
-            _geometry._dihedral_mic(
-                xyz,
-                quartets,
-                box.transpose(0, 2, 1).copy(),
-                out,
-                orthogonal,
-            )
-            return out
-        else:
-            _dihedral(traj, quartets, periodic, out)
-            return out
-
-    if opt:
-        _geometry._dihedral(xyz, quartets, out)
-    else:
+    if not opt:
         _dihedral(traj, quartets, periodic, out)
+    elif periodic and traj._have_unitcell:
+        xyz, box, rotation = _prepare_unitcell(xyz, traj.unitcell_vectors)
+        orthogonal = np.allclose(traj.unitcell_angles, 90)
+        _geometry._dihedral_mic(xyz, quartets, box.mT.copy(), out, orthogonal)
+        if rotation is not None:
+            # A left-handed basis reverses the sign of a torsion angle.
+            out[np.linalg.det(rotation) < 0] *= -1
+    else:
+        _geometry._dihedral(xyz, quartets, out)
     return out
 
 
