@@ -643,6 +643,11 @@ def superpose_atom_major(float[:, :, ::1] xyz_align_target not None,
         trajectory  to.
     parallel : bool, default=True
         Run the calculation using multiple cores simultaneously.
+
+    Returns
+    -------
+    rotations : np.ndarray, shape=(n_frames, 3, 3)
+        Rotation applied to each frame, acting on row vectors from the right.
     """
     cdef int i
     cdef int n_frames = xyz_align_mobile.shape[0]
@@ -672,6 +677,8 @@ def superpose_atom_major(float[:, :, ::1] xyz_align_target not None,
                            &xyz_align_target[target_frame, 0, 0],
                            g_target[target_frame], g_mobile[i], 1, &rot[i, 0, 0])
             rot_atom_major(n_atoms_displace, &xyz_displace_mobile[i, 0, 0], &rot[i, 0, 0])
+
+    return np.asarray(rot)
 
 
 @cython.boundscheck(False)

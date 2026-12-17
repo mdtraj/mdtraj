@@ -28,6 +28,7 @@
 import numpy as np
 from mdtraj.geometry import _geometry
 from mdtraj.utils import ensure_type
+from mdtraj.utils.unitcell import _prepare_unitcell
 
 from libcpp.vector cimport vector
 
@@ -98,10 +99,10 @@ def compute_neighbors(traj, cutoff, query_indices, haystack_indices=None,
     cdef vector[int] haystack_indices_ = haystack_indices
     cdef vector[int] frame_neighbors
     cdef int[::1] frame_neighbors_mview
-    cdef int is_periodic = periodic and (traj.unitcell_vectors is not None)
+    box = traj.unitcell_vectors if periodic else None
+    cdef int is_periodic = box is not None
     if is_periodic:
-        unitcell_vectors = ensure_type(traj.unitcell_vectors, dtype=np.float32, ndim=3, name='unitcell_vectors', warn_on_cast=False)
-        box_matrix = np.asarray(unitcell_vectors, order='c')
+        xyz, box_matrix, _ = _prepare_unitcell(traj.xyz, box)
     else:
         box_matrix_pointer = NULL
 

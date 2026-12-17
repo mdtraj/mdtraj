@@ -25,9 +25,50 @@ import warnings
 
 import numpy as np
 
+from mdtraj.utils.validation import ensure_type
+
 ##############################################################################
 # Functions
 ##############################################################################
+
+
+def _canonicalize_box(box):
+    """Split row vectors into a lower triangular cell and its orientation.
+
+    The original vectors are ``cell @ rotation``. For boxes already in the
+    convention used by the minimum-image kernels, return None for rotation.
+    """
+    above_diagonal = np.any(box[..., 0, 1:]) or np.any(box[..., 1, 2])
+    if not above_diagonal and np.all(np.linalg.diagonal(box) >= 0):
+        return box, None
+
+    # QR acts on columns, so box = R.T @ Q.T. Choose positive diagonal
+    # entries to match lengths_and_angles_to_box_vectors.
+    q, r = np.linalg.qr(box.mT)
+    signs = np.copysign(1, np.linalg.diagonal(r))
+    q *= signs[..., None, :]
+    r *= signs[..., :, None]
+    return r.mT, q.mT
+
+
+def _prepare_unitcell(xyz, box):
+    """Put coordinates and box in the same frame for periodic calculations.
+
+    Accept a single frame or a batch. Multiply vector results by the returned
+    rotation to express them in the original coordinate system.
+    """
+    box = ensure_type(
+        box,
+        dtype=np.float32,
+        ndim=xyz.ndim,
+        name="unitcell_vectors",
+        shape=(*xyz.shape[:-2], 3, 3),
+        warn_on_cast=False,
+    )
+    cell, rotation = _canonicalize_box(box)
+    if rotation is not None:
+        xyz = xyz @ rotation.mT
+    return xyz, np.ascontiguousarray(cell), rotation
 
 
 def lengths_and_angles_to_box_vectors(a_length, b_length, c_length, alpha, beta, gamma):

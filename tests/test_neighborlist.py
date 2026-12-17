@@ -46,3 +46,10 @@ def test_periodic():
 
 def test_triclinic():
     _run_one_test(True, True)
+
+
+def test_neighborlist_negative_y_in_skewed_box():
+    # A small negative y must wrap to the last voxel along y, even when b.x != 0.
+    traj = md.Trajectory(np.array([[[0, 0, 0], [2.8, -0.01, 0]]]), topology=None)
+    traj.unitcell_vectors = np.array([[[3, 0, 0], [0.8, 2.7, 0], [-0.4, 0.6, 3.2]]])
+    np.testing.assert_array_equal(md.compute_neighborlist(traj, 0.3)[0], [1])

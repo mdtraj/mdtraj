@@ -24,6 +24,7 @@ import itertools
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 import mdtraj as md
 from mdtraj.geometry.distance import (
@@ -312,3 +313,81 @@ class Test_Distance:
         )
         traj = md.load(get_fn("test_good.nc"), top=get_fn("test.parm7"))
         self._run_amber_traj_t(traj, ext_ref)
+
+
+@pytest.fixture(
+    params=[3 * np.eye(3), np.array([[3, 0, 0], [0.8, 2.7, 0], [-0.4, 0.6, 3.2]])],
+    ids=["cubic", "triclinic"],
+)
+def box(request):
+    return request.param
+
+
+@pytest.mark.parametrize("opt", [True, False], ids=["native", "python"])
+def test_superpose_periodic_distances(box, opt):
+    """Fitting a subset must preserve distances to its periodic neighbors (#2197)."""
+    fit = np.array([[0, 0, 0], [1, 0, 0], [0, 0.7, 0], [0, 0, 0.9]])
+    rotation = Rotation.from_euler("xyz", [25, 40, 60], degrees=True).as_matrix()
+
+    # Each neighbor is 0.2 nm from atom 0 across a different face.
+    offsets = -0.2 * np.eye(3)
+    neighbors = box + offsets
+    reference = np.vstack((fit, neighbors))
+    mobile = np.vstack((fit @ rotation.T, neighbors)) + 1
+    traj = md.Trajectory(np.stack((reference, mobile)), topology=None)
+    traj.unitcell_vectors = np.stack((box, box))
+    pairs = [[0, 4], [0, 5], [0, 6]]
+    before = compute_distances(traj, pairs, opt=opt)
+    np.testing.assert_allclose(before, 0.2, atol=1e-6)
+
+    traj.superpose(traj, frame=0, atom_indices=range(4))
+
+    np.testing.assert_allclose(traj.xyz[1, :4], fit, atol=1e-6)
+    np.testing.assert_allclose(traj.unitcell_vectors[1], box @ rotation, atol=1e-6)
+    np.testing.assert_allclose(compute_distances(traj, pairs, opt=opt), before, atol=1e-6)
+    np.testing.assert_allclose(compute_displacements(traj[1], pairs, opt=opt)[0], offsets @ rotation, atol=1e-6)
+
+
+@pytest.mark.parametrize("opt", [True, False], ids=["native", "python"])
+@pytest.mark.parametrize("pairs", [[[2, 0]], [[2, 0], [1, 2]]], ids=["sparse", "dense"])
+def test_cross_frame_distances_use_first_cell(box, opt, pairs):
+    xyz = np.array([[[1, 0, 0], [0, 1, 0], [2, 2, 1]], [[0, 2, 1], [1, 0, 1], [3, 1, 0]]])
+    rotations = Rotation.from_euler("z", [[30], [70]], degrees=True).as_matrix()
+    traj = md.Trajectory(xyz, topology=None)
+    traj.unitcell_vectors = box @ rotations
+    times = [[1, 0], [0, 1], [1, 0]]
+
+    # Check against explicit images, independently of either distance kernel.
+    images = np.array(list(itertools.product([-1, 0, 1], repeat=3)))
+    actual = compute_distances_t(traj, pairs, times, opt=opt)
+    for row, (first, second) in zip(actual, times):
+        translations = images @ traj.unitcell_vectors[first]
+        for distance, (a, b) in zip(row, pairs):
+            delta = xyz[second, b] - xyz[first, a]
+            expected = np.linalg.norm(delta + translations, axis=1).min()
+            np.testing.assert_allclose(distance, expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("handedness", [1, -1], ids=["right-handed", "left-handed"])
+def test_rotated_unitcell_geometry(handedness):
+    """A rotated box supplied directly should work like one produced by superpose."""
+    rotation = np.array([[0.6, 0.8, 0], [-0.8, 0.6, 0], [0, 0, 1]])
+    box = np.array([[3, 0, 0], [0.8, 2.7, 0], [-0.4, 0.6, 3.2]])
+    xyz = np.vstack((np.zeros(3), box - 0.2 * np.eye(3)))
+    traj = md.Trajectory(np.array([xyz @ rotation]), topology=None)
+    # Reversing a lattice vector leaves the periodic images unchanged.
+    box[2] *= handedness
+    traj.unitcell_vectors = np.array([box @ rotation])
+    np.testing.assert_allclose(traj.unitcell_vectors[0], box @ rotation, atol=1e-6)
+    np.testing.assert_allclose(traj.unitcell_volumes, 3 * 2.7 * 3.2)
+
+    np.testing.assert_array_equal(md.compute_neighbors(traj, 0.3, [0])[0], [1, 2, 3])
+    np.testing.assert_array_equal(np.sort(md.compute_neighborlist(traj, 0.3)[0]), [1, 2, 3])
+    np.testing.assert_allclose(find_closest_contact(traj, [0], [1, 2, 3])[2], 0.2, atol=1e-6)
+    np.testing.assert_allclose(md.compute_angles(traj, [[1, 0, 2]]), np.pi / 2, atol=2e-6)
+    np.testing.assert_allclose(md.compute_dihedrals(traj, [[1, 0, 2, 3]]), np.pi / 2, atol=2e-6)
+
+    bonds = np.array([[0, 1], [0, 2], [0, 3]], dtype=np.int32)
+    whole = traj.make_molecules_whole(sorted_bonds=bonds)
+    np.testing.assert_allclose(whole.xyz[0, 1:], -0.2 * rotation, atol=1e-6)
+    np.testing.assert_allclose(compute_distances(traj, bonds, periodic=False)[0], np.linalg.norm(xyz[1:], axis=1))
