@@ -128,21 +128,10 @@ public:
      * Get the voxel index containing a particular location.
      */
     VoxelIndex getVoxelIndex(const float* location) const {
-        float yperiodic, zperiodic;
-        if (!usePeriodic) {
-            yperiodic = location[1]-miny;
-            zperiodic = location[2]-minz;
-        }
-        else {
-            float scale2 = floorf(location[2]*recipBoxSize[2]);
-            yperiodic = location[1]-periodicBoxVectors[2][1]*scale2;
-            zperiodic = location[2]-periodicBoxVectors[2][2]*scale2;
-            float scale1 = floorf(yperiodic*recipBoxSize[1]);
-            yperiodic -= periodicBoxVectors[1][0]*scale1;
-        }
-        int y = max(0, min(ny-1, int(floorf(yperiodic / voxelSizeY))));
-        int z = max(0, min(nz-1, int(floorf(zperiodic / voxelSizeZ))));
-
+        const float yOffset = usePeriodic ? location[1] : location[1]-miny;
+        const float zOffset = usePeriodic ? location[2] : location[2]-minz;
+        int y = max(0, min(ny-1, int(floorf(yOffset / voxelSizeY))));
+        int z = max(0, min(nz-1, int(floorf(zOffset / voxelSizeZ))));
         return VoxelIndex(y, z);
     }
 
@@ -337,6 +326,19 @@ private:
     vector<vector<vector<pair<float, int> > > > bins;
 };
 
+// Wrap z, then y, then x. In a skewed box translation along one
+// vector can change the coordinates along the remaining axes.
+static void wrapPositions(vector<float>& positions, const float box[3][3]) {
+    for (size_t i = 0; i < positions.size(); i += 3) {
+        float* pos = &positions[i];
+        for (int axis = 2; axis >= 0; --axis) {
+            const float shift = floorf(pos[axis]/box[axis][axis]);
+            for (int k = 0; k <= axis; ++k)
+                pos[k] -= shift*box[axis][k];
+        }
+    }
+}
+
 vector<vector<int> > _compute_neighborlist(const float* atomLocations, int numAtoms, float maxDistance, const float* boxVectors) {
     float periodicBoxVectors[3][3];
     bool usePeriodic = (boxVectors != NULL);
@@ -363,6 +365,19 @@ vector<vector<int> > _compute_neighborlist(const float* atomLocations, int numAt
         fvec4 pos(atomLocations[3*i], atomLocations[3*i+1], atomLocations[3*i+2], 0);
         minPos = min(minPos, pos);
         maxPos = max(maxPos, pos);
+    }
+
+    // Voxel lookup, sorting and distance checks must use the same image.
+    vector<float> wrapped;
+    if (usePeriodic) {
+        for (int axis = 0; axis < 3; ++axis) {
+            if (minPos[axis] < 0 || maxPos[axis] >= periodicBoxVectors[axis][axis]) {
+                wrapped.assign(atomLocations, atomLocations+3*numAtoms);
+                wrapPositions(wrapped, periodicBoxVectors);
+                atomLocations = wrapped.data();
+                break;
+            }
+        }
     }
 
     // Build the voxel hash.
