@@ -600,7 +600,7 @@ def iterload(filename, chunk=100, **kwargs):
         t = load(filename, stride=stride, atom_indices=atom_indices)
         for i in range(0, len(t), chunk):
             yield t[i : i + chunk]
-    elif extension in (".gsd"):
+    elif extension == ".gsd":
         i = 0
         while True:
             traj = load(

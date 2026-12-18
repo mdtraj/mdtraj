@@ -1075,3 +1075,29 @@ def test_add_remove_atoms(get_fn):
     roundtrip_atoms = list(top.atoms)[:]
     # Ensure the atoms are the same after a round trip of adding / deleting
     assert old_atoms == roundtrip_atoms
+
+
+@pytest.mark.parametrize("filename", ["traj", "traj.", "traj.g", "traj.gs"])
+def test_iterload_gsd_substring_extension(filename, get_fn, monkeypatch):
+    def fail_load(*args, **kwargs):
+        raise AssertionError("iterload should not dispatch non-.gsd extensions to load()")
+
+    monkeypatch.setattr(mdtraj.core.trajectory, "load", fail_load)
+    with pytest.raises(OSError, match="Sorry, no loader for filename="):
+        list(md.iterload(filename, top=get_fn("native.pdb")))
+
+
+def test_iterload_gsd_exact_extension_dispatches_to_load(monkeypatch):
+    calls = []
+
+    def fake_load(filename, **kwargs):
+        calls.append((filename, kwargs))
+        return ["frame0", "frame1"] if kwargs["start"] == 0 else []
+
+    monkeypatch.setattr(mdtraj.core.trajectory, "load", fake_load)
+    chunks = list(md.iterload("traj.gsd", chunk=2))
+    assert chunks == [["frame0", "frame1"]]
+    assert calls == [
+        ("traj.gsd", {"stride": 1, "atom_indices": None, "start": 0, "n_frames": 2}),
+        ("traj.gsd", {"stride": 1, "atom_indices": None, "start": 2, "n_frames": 2}),
+    ]
