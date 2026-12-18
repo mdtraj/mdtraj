@@ -191,6 +191,21 @@ def test_topology_pandas_2residues_same_resSeq(get_fn):
     eq(topology, topology2)
 
 
+def test_topology_pandas_identical_residues_across_chains():
+    """Keep residues with the same name and number separate across chains."""
+    topology = md.Topology()
+    for _ in range(2):
+        residue = topology.add_residue("ALA", topology.add_chain(), resSeq=1)
+        topology.add_atom("N", md.element.nitrogen, residue)
+        topology.add_atom("CA", md.element.carbon, residue)
+
+    atoms, _ = topology.to_dataframe()
+    rebuilt = md.Topology.from_dataframe(atoms)
+
+    assert [chain.n_residues for chain in rebuilt.chains] == [1, 1]
+    assert [atom.residue.chain.index for atom in rebuilt.atoms] == [0, 0, 1, 1]
+
+
 def test_topology_numbers(get_fn):
     topology = md.load(get_fn("1bpi.pdb")).topology
     assert len(list(topology.atoms)) == topology.n_atoms

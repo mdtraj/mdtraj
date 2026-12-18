@@ -638,7 +638,7 @@ class Topology:
                 c = out.add_chain()
 
             if (
-                atom["resSeq"] != previous_resSeq or atom["resName"] != previous_resName or c.n_atoms == 0  # type: ignore
+                atom["resSeq"] != previous_resSeq or atom["resName"] != previous_resName or c.n_residues == 0  # type: ignore
             ):
                 previous_resSeq = atom["resSeq"]
                 previous_resName = atom["resName"]
