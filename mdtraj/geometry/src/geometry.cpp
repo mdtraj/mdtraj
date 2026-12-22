@@ -61,6 +61,35 @@ using std::vector;
 #include "anglekernels.h"
 #include "dihedralkernels.h"
 
+static inline void reduce_box_vectors(const fvec4& box_vec1, fvec4& box_vec2, fvec4& box_vec3) {
+    box_vec3 -= box_vec2*roundf(box_vec3[1]/box_vec2[1]);
+    box_vec3 -= box_vec1*roundf(box_vec3[0]/box_vec1[0]);
+    box_vec2 -= box_vec1*roundf(box_vec2[0]/box_vec1[0]);
+}
+
+// Find the shortest of the 27 periodic copies around a wrapped displacement.
+static inline float nearest_image_distance2(fvec4& r12, const fvec4& box_vec1, const fvec4& box_vec2,
+                                            const fvec4& box_vec3) {
+    float min_dist2 = FLT_MAX;
+    fvec4 min_r = r12;
+    for (int x = -1; x < 2; x++) {
+        fvec4 ra = r12 + box_vec1*x;
+        for (int y = -1; y < 2; y++) {
+            fvec4 rb = ra + box_vec2*y;
+            for (int z = -1; z < 2; z++) {
+                fvec4 rc = rb + box_vec3*z;
+                float dist2 = dot3(rc, rc);
+                if (dist2 <= min_dist2) {
+                    min_dist2 = dist2;
+                    min_r = rc;
+                }
+            }
+        }
+    }
+    r12 = min_r;
+    return min_dist2;
+}
+
 void dist_mic_triclinic(const float* xyz, const int* pairs, const float* box_matrix,
                         float* distance_out, float* displacement_out, const int n_frames,
                         const int n_atoms, const int n_pairs) {
@@ -72,9 +101,7 @@ void dist_mic_triclinic(const float* xyz, const int* pairs, const float* box_mat
         fvec4 box_vec1(box_matrix[0], box_matrix[3], box_matrix[6], 0);
         fvec4 box_vec2(box_matrix[1], box_matrix[4], box_matrix[7], 0);
         fvec4 box_vec3(box_matrix[2], box_matrix[5], box_matrix[8], 0);
-        box_vec3 -= box_vec2*roundf(box_vec3[1]/box_vec2[1]);
-        box_vec3 -= box_vec1*roundf(box_vec3[0]/box_vec1[0]);
-        box_vec2 -= box_vec1*roundf(box_vec2[0]/box_vec1[0]);
+        reduce_box_vectors(box_vec1, box_vec2, box_vec3);
         float recip_box_size[3] = {1.0f/box_vec1[0], 1.0f/box_vec2[1], 1.0f/box_vec3[2]};
         for (int j = 0; j < n_pairs; j++) {
             // Compute the displacement.
@@ -88,30 +115,13 @@ void dist_mic_triclinic(const float* xyz, const int* pairs, const float* box_mat
             r12 -= box_vec2*round(r12[1]*recip_box_size[1]);
             r12 -= box_vec1*round(r12[0]*recip_box_size[0]);
 
-            // We need to consider 27 possible periodic copies.
-
-            float min_dist2 = FLT_MAX;
-            fvec4 min_r = r12;
-            for (int x = -1; x < 2; x++) {
-                fvec4 ra = r12 + box_vec1*x;
-                for (int y = -1; y < 2; y++) {
-                    fvec4 rb = ra + box_vec2*y;
-                    for (int z = -1; z < 2; z++) {
-                        fvec4 rc = rb + box_vec3*z;
-                        float dist2 = dot3(rc, rc);
-                        if (dist2 <= min_dist2) {
-                            min_dist2 = dist2;
-                            min_r = rc;
-                        }
-                    }
-                }
-            }
+            float min_dist2 = nearest_image_distance2(r12, box_vec1, box_vec2, box_vec3);
 
             // Store results.
 
             if (store_displacement) {
                 float temp[4];
-                min_r.store(temp);
+                r12.store(temp);
                 *displacement_out = temp[0];
                 displacement_out++;
                 *displacement_out = temp[1];
@@ -147,9 +157,7 @@ void dist_mic_triclinic_t(const float* xyz, const int* pairs, const int* times,
         fvec4 box_vec1(box_matrix[0], box_matrix[3], box_matrix[6], 0);
         fvec4 box_vec2(box_matrix[1], box_matrix[4], box_matrix[7], 0);
         fvec4 box_vec3(box_matrix[2], box_matrix[5], box_matrix[8], 0);
-        box_vec3 -= box_vec2*roundf(box_vec3[1]/box_vec2[1]);
-        box_vec3 -= box_vec1*roundf(box_vec3[0]/box_vec1[0]);
-        box_vec2 -= box_vec1*roundf(box_vec2[0]/box_vec1[0]);
+        reduce_box_vectors(box_vec1, box_vec2, box_vec3);
         float recip_box_size[3] = {1.0f/box_vec1[0], 1.0f/box_vec2[1], 1.0f/box_vec3[2]};
         for (int j = 0; j < n_pairs; j++) {
             // Compute the displacement.
@@ -167,30 +175,13 @@ void dist_mic_triclinic_t(const float* xyz, const int* pairs, const int* times,
             r12 -= box_vec2*round(r12[1]*recip_box_size[1]);
             r12 -= box_vec1*round(r12[0]*recip_box_size[0]);
 
-            // We need to consider 27 possible periodic copies.
-
-            float min_dist2 = FLT_MAX;
-            fvec4 min_r = r12;
-            for (int x = -1; x < 2; x++) {
-                fvec4 ra = r12 + box_vec1*x;
-                for (int y = -1; y < 2; y++) {
-                    fvec4 rb = ra + box_vec2*y;
-                    for (int z = -1; z < 2; z++) {
-                        fvec4 rc = rb + box_vec3*z;
-                        float dist2 = dot3(rc, rc);
-                        if (dist2 <= min_dist2) {
-                            min_dist2 = dist2;
-                            min_r = rc;
-                        }
-                    }
-                }
-            }
+            float min_dist2 = nearest_image_distance2(r12, box_vec1, box_vec2, box_vec3);
 
             // Store results.
 
             if (store_displacement) {
                 float temp[4];
-                min_r.store(temp);
+                r12.store(temp);
                 *displacement_out = temp[0];
                 displacement_out++;
                 *displacement_out = temp[1];
@@ -216,12 +207,20 @@ void find_closest_contact(const float* positions, const int* group1, const int* 
     *atom1 = 0;
     *atom2 = 0;
     float distance2 = FLT_MAX;
+    float cutoff2 = FLT_MAX;
     fvec4 box_vec1, box_vec2, box_vec3;
     float recip_box_size[3];
     if (box_vectors_pointer != NULL) {
         box_vec1 = fvec4(box_vectors_pointer[0], box_vectors_pointer[1], box_vectors_pointer[2], 0);
         box_vec2 = fvec4(box_vectors_pointer[3], box_vectors_pointer[4], box_vectors_pointer[5], 0);
         box_vec3 = fvec4(box_vectors_pointer[6], box_vectors_pointer[7], box_vectors_pointer[8], 0);
+        if (box_vec2[0] != 0 || box_vec3[0] != 0 || box_vec3[1] != 0) {
+            reduce_box_vectors(box_vec1, box_vec2, box_vec3);
+            // A shift along a alone cannot improve the wrapped x component.
+            // Every other shift leaves |y| >= b_y/2 or |z| >= c_z/2.
+            float cutoff = 0.5f*fminf(box_vec2[1], box_vec3[2]);
+            cutoff2 = cutoff*cutoff;
+        }
         recip_box_size[0] = 1.0f/box_vectors_pointer[0];
         recip_box_size[1] = 1.0f/box_vectors_pointer[4];
         recip_box_size[2] = 1.0f/box_vectors_pointer[8];
@@ -239,6 +238,14 @@ void find_closest_contact(const float* positions, const int* group1, const int* 
                 delta -= box_vec1*floorf(delta[0]*recip_box_size[0]+0.5f);
             }
             float r2 = dot3(delta, delta);
+            if (box_vectors_pointer != NULL && distance2 > cutoff2 && r2 > cutoff2) {
+                // A shift along c leaves at least dz in z. Without it,
+                // a shift along b leaves at least dy in y and z unchanged.
+                float dy = box_vec2[1]-fabsf(delta[1]);
+                float dz = box_vec3[2]-fabsf(delta[2]);
+                if (dz*dz < distance2 || dy*dy + delta[2]*delta[2] < distance2)
+                    r2 = nearest_image_distance2(delta, box_vec1, box_vec2, box_vec3);
+            }
             if (r2 < distance2) {
                 *atom1 = group1[i];
                 *atom2 = group2[j];

@@ -218,6 +218,19 @@ class Test_Distance:
         traj.unitcell_angles = np.array([[80.0, 90.0, 100.0] for i in range(self.N_FRAMES)])
         self._verify_closest_contact(gen_random_ptraj, traj=traj)
 
+    @pytest.mark.parametrize("position", [[0.8, 0.7, 0], [0.8, 0, 0.7]], ids=["b", "c"])
+    def test_closest_contact_triclinic(self, position):
+        """The nearest image can change which pair is closest in a tilted box."""
+        xyz = np.array([[[0, 0, 0], position, [0.95, 0, 0]]])
+        traj = md.Trajectory(xyz, topology=None)
+        traj.unitcell_vectors = np.array([[[2, 0, 0], [0.8, 1.6, 0], [0.8, 0, 1.6]]])
+
+        # Atom 1 is farther away than atom 2 until subtracting b or c
+        # cancels its x component and leaves a separation of 0.9 nm.
+        i, j, distance = find_closest_contact(traj, [0], [2, 1])
+        assert (i, j) == (0, 1)
+        assert distance == pytest.approx(0.9)
+
     def _verify_closest_contact(self, gen_random_ptraj, traj):
         group1 = np.array([i for i in range(self.N_ATOMS // 2)], dtype=int)
         group2 = np.array([i for i in range(self.N_ATOMS // 2, self.N_ATOMS)], dtype=int)
