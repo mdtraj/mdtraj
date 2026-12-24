@@ -374,7 +374,9 @@ cdef class TRRTrajectoryFile(object):
         Returns
         -------
         xyz : np.ndarray, shape=(n_frames, n_atoms, 3), dtype=np.float32
-            The cartesian coordinates, in nanometers
+            The cartesian coordinates, in nanometers. They are NaN in frames
+            without coordinates, which GROMACS writes when it saves velocities
+            or forces more often than coordinates.
         time : np.ndarray, shape=(n_frames), dtype=np.float32
             The simulation time, in picoseconds, corresponding to each frame
         step : np.ndarray, shape=(n_frames), dtype=np.int32
@@ -479,8 +481,6 @@ cdef class TRRTrajectoryFile(object):
             np.empty((n_frames, 3, 3), dtype=np.float32)
 
         # striding dummy, only used if efficient_striding is false or at the end of the file.
-        cdef np.ndarray[ndim=3, dtype=np.float32_t, mode='c'] xyz_stride = \
-            np.empty([1, n_atoms_to_read, 3], dtype=np.float32)
         cdef np.ndarray[ndim=1, dtype=np.float32_t, mode='c'] time_stride = \
             np.empty(1, dtype=np.float32)
         cdef np.ndarray[ndim=1, dtype=np.int32_t, mode='c'] step_stride = \
@@ -556,8 +556,7 @@ cdef class TRRTrajectoryFile(object):
                                                       &time_stride[0],
                                                       &lambd_stride[0],
                                                       <trrlib.matrix> &box_stride[0,0,0],
-                                                      <xdrlib.rvec*>&xyz_stride[0,0,0],
-                                                      NULL, NULL)
+                                                      NULL, NULL, NULL)
                         if seek_status != _EXDROK:
                             break
 
