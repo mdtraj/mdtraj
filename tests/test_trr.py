@@ -21,6 +21,7 @@
 ##############################################################################
 
 import os
+import struct
 import tempfile
 
 import numpy as np
@@ -179,6 +180,36 @@ def test_read_atomindices_2():
     assert eq(box, box2)
     assert eq(lambd, lambd2)
     assert eq(time, time2)
+
+
+def test_read_atomindices_stride():
+    # With many atoms, so that a skipped frame is much larger than what is read
+    xyz = np.array(np.random.randn(10, 20000, 3), dtype=np.float32)
+    with TRRTrajectoryFile(temp, "w") as f:
+        f.write(xyz)
+
+    with TRRTrajectoryFile(temp) as f:
+        xyz2, time2, step2, box2, lambd2 = f.read(atom_indices=[0, 1, 2], stride=2)
+    assert eq(xyz[::2, :3], xyz2)
+
+
+@pytest.mark.parametrize("atom_indices", (None, [0, 1, 2]))
+def test_read_frame_without_coordinates(atom_indices):
+    # GROMACS writes such frames when it saves velocities more often than coordinates
+    xyz = np.array(np.random.randn(3, 50, 3), dtype=np.float32)
+    with TRRTrajectoryFile(temp, "w") as f:
+        f.write(xyz)
+
+    # Turn the coordinates of the second frame into velocities: after 52 bytes, the
+    # header of a frame has the size of its coordinates and then that of its velocities
+    with open(temp, "r+b") as f:
+        f.seek(os.path.getsize(temp) // 3 + 52)
+        f.write(struct.pack(">2i", 0, xyz[1].nbytes))
+    xyz[1] = np.nan
+
+    with TRRTrajectoryFile(temp) as f:
+        xyz2, time2, step2, box2, lambd2 = f.read(atom_indices=atom_indices)
+    assert eq(xyz if atom_indices is None else xyz[:, atom_indices], xyz2)
 
 
 def test_deficient_shape():

@@ -27,6 +27,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -427,6 +428,18 @@ static int do_htrn(XDRFILE *xd,mybool bRead,t_trnheader *sh,
 	return exdrOK;
 }
 
+/* Mark data that a frame doesn't have with NaN */
+static void set_missing(rvec *data,int natoms)
+{
+    int i,j;
+
+    if (NULL == data)
+        return;
+    for(i=0; (i<natoms); i++)
+        for(j=0; (j<DIM); j++)
+            data[i][j] = NAN;
+}
+
 static int do_trn(XDRFILE *xd,mybool bRead,int *step,float *t,float *lambda,
 				  matrix box,int *natoms,rvec *x,rvec *v,rvec *f)
 {
@@ -452,6 +465,16 @@ static int do_trn(XDRFILE *xd,mybool bRead,int *step,float *t,float *lambda,
         return result;
 
     if (bRead) {
+        /* A frame only holds what the simulation saved at that step */
+        if (sh->x_size == 0)
+            set_missing(x, *natoms);
+        if (sh->v_size == 0)
+            set_missing(v, *natoms);
+        if (sh->f_size == 0)
+            set_missing(f, *natoms);
+        if (sh->box_size == 0 && NULL != box)
+            memset(box, 0, sizeof(matrix));
+
         *natoms = sh->natoms;
         *step   = sh->step;
         *t      = sh->td;
