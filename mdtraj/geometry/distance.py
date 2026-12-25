@@ -364,23 +364,22 @@ def compute_center_of_mass(traj, select=None):
          Coordinates of the center of mass for each frame
     """
     com = np.empty((traj.n_frames, 3))
-
     if select is None:
+        indices = slice(None)
         masses = np.array([a.element.mass for a in traj.top.atoms])
-        masses /= masses.sum()
-
-        xyz = traj.xyz
-
     else:
-        atoms_of_interest = traj.topology.select(select)
+        indices = traj.topology.select(select)
+        masses = np.array([traj.top.atom(i).element.mass for i in indices])
+    masses /= masses.sum()
 
-        masses = np.array([traj.top.atom(i).element.mass for i in atoms_of_interest])
-        masses /= masses.sum()
-
-        xyz = traj.xyz[:, atoms_of_interest]
-
-    for i, x in enumerate(xyz):
-        com[i, :] = x.astype("float64").T.dot(masses)
+    # Limit the temporary float64 conversion to about 768 KiB or one frame.
+    batch = max(1, 32768 // max(1, len(masses)))
+    for start in range(0, traj.n_frames, batch):
+        frames = slice(start, start + batch)
+        if batch == 1:
+            com[start] = traj.xyz[start, indices, :].astype("float64").T.dot(masses)
+        else:
+            np.matmul(masses, traj.xyz[frames, indices, :], out=com[frames])
     return com
 
 
