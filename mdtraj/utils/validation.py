@@ -181,6 +181,8 @@ def cast_indices(indices):
         raise ValueError("indices must be unique.")
 
     out = np.asarray(indices)
+    if out.shape == (0,):
+        return out.astype(np.intp, copy=False)
     if not issubclass(out.dtype.type, np.integer):
         raise ValueError("indices must be of an integer type. %s is not an integer type" % out.dtype)
 
