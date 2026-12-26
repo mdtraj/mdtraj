@@ -399,11 +399,7 @@ def compute_center_of_geometry(traj):
 
     """
 
-    centers = np.zeros((traj.n_frames, 3))
-
-    for i, x in enumerate(traj.xyz):
-        centers[i, :] = x.astype("float64").T.mean(axis=1)
-    return centers
+    return np.mean(traj.xyz, axis=1, dtype=np.float64)
 
 
 def find_closest_contact(traj, group1, group2, frame=0, periodic=True):
