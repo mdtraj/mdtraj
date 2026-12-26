@@ -251,7 +251,7 @@ def check_valid_unitcell_angles(alpha, beta, gamma):
     results: np.bool_ or np.ndarray of np.bool_
         np.bool_ or an array of np.bool_ indicating whether input angles are valid
     """
-    uca = np.dstack((alpha, beta, gamma))[0]
+    uca = np.dstack((alpha, beta, gamma))[0].astype(float, copy=False)
     uca_max = 2 * np.max(uca, axis=1)
     uca_sum = np.sum(uca, axis=1)
 
