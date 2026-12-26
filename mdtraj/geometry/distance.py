@@ -229,7 +229,7 @@ def compute_distances_t(traj, atom_pairs, time_pairs, periodic=True, opt=True):
         raise ValueError("time_pairs must be between 0 and %d" % traj.n_frames)
 
     if len(pairs) == 0:
-        return np.zeros((len(xyz), 0), dtype=np.float32)
+        return np.zeros((len(times), 0), dtype=np.float32)
 
     if periodic and traj._have_unitcell:
         box = ensure_type(
