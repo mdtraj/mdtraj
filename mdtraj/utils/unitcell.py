@@ -160,6 +160,9 @@ def box_vectors_to_lengths_and_angles(a, b, c):
         raise ValueError(
             "vectors must be 1d or 2d (for a vectorized operation on multiple frames)",
         )
+    # Promote integer box vectors before both the squares and dot products.
+    if any(v.dtype.kind in "iu" for v in (a, b, c)):
+        a, b, c = (v.astype(np.float64, copy=False) for v in (a, b, c))
     last_dim = a.ndim - 1
 
     a_length = np.sqrt(np.sum(a * a, axis=last_dim))
