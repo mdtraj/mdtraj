@@ -260,3 +260,73 @@ def test_compare_n_concurrent_pairs(get_fn):
 
     assert eq(r_t_1, r_t_2)
     assert eq(rdf_O_O_1, rdf_O_O_2)
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("n_pairs", [0, 1, 2, 3, 5, 17])
+def test_rdf_fused_parity_edge_cases(get_fn, periodic, n_pairs):
+    traj = md.load(get_fn("tip3p_300K_1ATM.xtc"), top=get_fn("tip3p_300K_1ATM.pdb"))[:5]
+    all_pairs = traj.top.select_pairs("name O", "name O")
+    pairs = all_pairs[:n_pairs]
+
+    for r_range, n_bins in [((0.0, 1.0), 200), ((0.2, 0.8), 1), ((0.0, 0.4), 80), ((-0.1, 1.0), 50), ((0.0, 1.0), 2500)]:
+        r_range_arr = np.asarray(r_range, dtype=np.float64)
+        r_opt, g_opt = md.compute_rdf(traj, pairs, r_range=r_range, n_bins=n_bins, periodic=periodic, opt=True)
+        d_ref = md.compute_distances(traj, pairs, periodic=periodic, opt=True)
+        counts_ref, edges_ref = np.histogram(d_ref, range=r_range_arr, bins=n_bins)
+        r_ref = 0.5 * (edges_ref[1:] + edges_ref[:-1])
+        V = (4 / 3) * np.pi * (np.power(edges_ref[1:], 3) - np.power(edges_ref[:-1], 3))
+        norm = len(pairs) * np.sum(1.0 / traj.unitcell_volumes) * V
+        with np.errstate(invalid="ignore", divide="ignore"):
+            g_ref = counts_ref.astype(np.float64) / norm
+
+        np.testing.assert_allclose(r_opt, r_ref, rtol=0, atol=0)
+        if n_pairs > 0:
+            np.testing.assert_allclose(g_opt, g_ref, rtol=0, atol=0)
+        else:
+            assert np.all(np.isnan(g_opt))
+
+
+def test_rdf_fused_triclinic_and_nan(get_fn):
+    # Triclinic trajectory parity
+    traj = md.load(get_fn("test_good.nc"), top=get_fn("test.parm7"))
+    pairs = traj.top.select_pairs("name O", "name O")[:500]
+    r_range_arr = np.array([0.0, 1.0], dtype=np.float64)
+    r_opt, g_opt = md.compute_rdf(traj, pairs, r_range=r_range_arr, periodic=True, opt=True)
+    d_ref = md.compute_distances(traj, pairs, periodic=True, opt=True)
+    counts_ref, edges_ref = np.histogram(d_ref, range=r_range_arr, bins=200)
+    V = (4 / 3) * np.pi * (np.power(edges_ref[1:], 3) - np.power(edges_ref[:-1], 3))
+    norm = len(pairs) * np.sum(1.0 / traj.unitcell_volumes) * V
+    g_ref = counts_ref.astype(np.float64) / norm
+    np.testing.assert_allclose(g_opt, g_ref, rtol=1e-12, atol=1e-12)
+
+    # NaN coordinates mixed with valid coordinates in sparse & dense regimes
+    xyz = np.array(
+        [[[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [np.nan, np.nan, np.nan], [0.3, 0.0, 0.0], [0.1, 0.0, 0.0]]],
+        dtype=np.float32,
+    )
+    t_nan = md.Trajectory(
+        xyz,
+        topology=None,
+        unitcell_lengths=np.array([[5.0, 5.0, 5.0]], dtype=np.float32),
+        unitcell_angles=np.array([[90.0, 90.0, 90.0]], dtype=np.float32),
+    )
+    nan_pairs = np.array([[0, 1], [0, 2], [2, 3], [0, 3], [0, 4], [1, 4]], dtype=np.int32)
+    r_opt, g_opt = md.compute_rdf(t_nan, nan_pairs, r_range=r_range_arr, n_bins=100, periodic=True, opt=True)
+    d_ref = md.compute_distances(t_nan, nan_pairs, periodic=True, opt=True)
+    counts_ref, edges_ref = np.histogram(d_ref, range=r_range_arr, bins=100)
+    V = (4 / 3) * np.pi * (np.power(edges_ref[1:], 3) - np.power(edges_ref[:-1], 3))
+    norm = len(nan_pairs) * np.sum(1.0 / t_nan.unitcell_volumes) * V
+    g_ref = counts_ref.astype(np.float64) / norm
+    np.testing.assert_allclose(g_opt, g_ref, rtol=0, atol=0)
+
+
+def test_rdf_t_fused_parity(get_fn):
+    traj = md.load(get_fn("tip3p_300K_1ATM.xtc"), top=get_fn("tip3p_300K_1ATM.pdb"))[:10]
+    pairs = traj.top.select_pairs("name O", "name O")[:503]
+    times = np.array([[0, j] for j in range(5)], dtype=np.int32)
+    for periodic in (True, False):
+        r_opt, g_opt = md.compute_rdf_t(traj, pairs, times, self_correlation=False, periodic=periodic, opt=True)
+        r_ref, g_ref = md.compute_rdf_t(traj, pairs, times, self_correlation=False, periodic=periodic, opt=False)
+        np.testing.assert_allclose(r_opt, r_ref, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(g_opt, g_ref, rtol=1e-4, atol=1e-4)

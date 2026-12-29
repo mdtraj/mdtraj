@@ -30,6 +30,83 @@
 
 using std::vector;
 
+static inline void build_f32_edges(const double* bin_edges, int n_bins,
+                                   std::vector<float>& edge_f, float& r_min_f, float& r_max_f)
+{
+    edge_f.resize(n_bins + 1);
+    for (int k = 0; k < n_bins; k++) {
+        float ef = (float)bin_edges[k];
+        if ((double)ef < bin_edges[k]) {
+            ef = nextafterf(ef, INFINITY);
+        }
+        edge_f[k] = ef;
+    }
+    float rm = (float)bin_edges[n_bins];
+    if ((double)rm > bin_edges[n_bins]) {
+        rm = nextafterf(rm, -INFINITY);
+    }
+    edge_f[n_bins] = rm;
+    r_min_f = edge_f[0];
+    r_max_f = rm;
+}
+
+static inline fvec4 rdf_sqrt4(fvec4 v)
+{
+#if !defined(__NO_INTRINSICS) && defined(__ARM_NEON) && (defined(__aarch64__) || defined(_M_ARM64))
+    return fvec4(vsqrtq_f32(v.val));
+#elif !defined(__NO_INTRINSICS) && defined(__SSE2__)
+    return sqrt(v);
+#else
+    float tmp[4];
+    v.store(tmp);
+    return fvec4(sqrtf(tmp[0]), sqrtf(tmp[1]), sqrtf(tmp[2]), sqrtf(tmp[3]));
+#endif
+}
+
+static inline void rdf_bin_dist4_f32(
+    fvec4 r2, fvec4 v_rmin, fvec4 v_invbw, fvec4 v_zero, fvec4 v_maxb,
+    float r_min_f, float r_max_f,
+    const float* edge_f, int n_bins,
+    int64_t* h0, int64_t* h1, int64_t* h2, int64_t* h3)
+{
+    fvec4 d = rdf_sqrt4(r2);
+    fvec4 fb = min(max((d - v_rmin) * v_invbw, v_zero), v_maxb);
+    ivec4 bin_v = fb.operator ivec4();
+    float d_arr[4];
+    int b_arr[4];
+    d.store(d_arr);
+    bin_v.store(b_arr);
+
+    #define RDF_UPD(K, HK) do { \
+        float dk = d_arr[K]; \
+        int in_r = (dk >= r_min_f) & (dk <= r_max_f); \
+        int b = in_r ? b_arr[K] : 0; \
+        b -= (dk < edge_f[b]) & (b > 0); \
+        b += (b < n_bins - 1) & (dk >= edge_f[b + 1]); \
+        HK[in_r ? b : n_bins]++; \
+    } while (0)
+    RDF_UPD(0, h0);
+    RDF_UPD(1, h1);
+    RDF_UPD(2, h2);
+    RDF_UPD(3, h3);
+    #undef RDF_UPD
+}
+
+static inline void rdf_bin_dist_f32(
+    float d, float r_min_f, float r_max_f, float inv_bw_f,
+    const float* edge_f, int n_bins, int64_t* hbuf)
+{
+    int in_range = (d >= r_min_f) & (d <= r_max_f);
+    float fb = (d - r_min_f) * inv_bw_f;
+    fb = (fb >= 0.0f) ? fb : 0.0f;
+    fb = (fb < (float)n_bins) ? fb : (float)(n_bins - 1);
+    int bin = (int)fb;
+    bin -= (d < edge_f[bin]) & (bin > 0);
+    bin += (bin < n_bins - 1) & (d >= edge_f[bin + 1]);
+    int target = in_range ? bin : n_bins;
+    hbuf[target]++;
+}
+
 /****************************************************************************/
 /* Distance, Angle and Dihedral kernels                                     */
 /****************************************************************************/
@@ -205,6 +282,256 @@ void dist_mic_triclinic_t(const float* xyz, const int* pairs, const int* times,
         }
         // Reset box offset
         box_matrix -= box_offset;
+    }
+}
+
+static inline void triclinic_reduce_and_shifts(
+    const float* bm,
+    float bv1[4], float bv2[4], float bv3[4],
+    float sx[27], float sy[27], float sz[27])
+{
+    fvec4 box_vec1(bm[0], bm[3], bm[6], 0);
+    fvec4 box_vec2(bm[1], bm[4], bm[7], 0);
+    fvec4 box_vec3(bm[2], bm[5], bm[8], 0);
+    box_vec3 -= box_vec2 * roundf(box_vec3[1] / box_vec2[1]);
+    box_vec3 -= box_vec1 * roundf(box_vec3[0] / box_vec1[0]);
+    box_vec2 -= box_vec1 * roundf(box_vec2[0] / box_vec1[0]);
+    box_vec1.store(bv1);
+    box_vec2.store(bv2);
+    box_vec3.store(bv3);
+    int idx = 0;
+    for (int x = -1; x < 2; x++) {
+        for (int y = -1; y < 2; y++) {
+            for (int z = -1; z < 2; z++) {
+                sx[idx] = bv1[0] * x + bv2[0] * y + bv3[0] * z;
+                sy[idx] = bv1[1] * x + bv2[1] * y + bv3[1] * z;
+                sz[idx] = bv1[2] * x + bv2[2] * y + bv3[2] * z;
+                idx++;
+            }
+        }
+    }
+}
+
+void dist_hist_mic_triclinic(const float* xyz, const int* pairs, const float* box_matrix,
+                             const int n_frames, const int n_atoms, const int n_pairs,
+                             const double* bin_edges, const int n_bins, int64_t* hist) {
+    std::vector<float> edge_f_vec;
+    float r_min_f, r_max_f;
+    build_f32_edges(bin_edges, n_bins, edge_f_vec, r_min_f, r_max_f);
+    const float* edge_f = edge_f_vec.data();
+    const float inv_bw_f = (float)((double)n_bins / (bin_edges[n_bins] - bin_edges[0]));
+    const fvec4 v_rmin(r_min_f), v_invbw(inv_bw_f), v_zero(0.0f), v_maxb((float)(n_bins - 1));
+    const size_t frame_stride = (size_t)n_atoms * 3;
+    const int n_pairs4 = n_pairs & ~3;
+    const int stride_h = n_bins + 1;
+    const bool privatize = (n_bins <= 2048);
+    std::vector<int64_t> hist_buf(privatize ? 4 * stride_h : (n_bins + 4), 0);
+    int64_t* h0 = hist_buf.data();
+    int64_t* h1 = privatize ? (h0 + stride_h) : h0;
+    int64_t* h2 = privatize ? (h0 + 2 * stride_h) : h0;
+    int64_t* h3 = privatize ? (h0 + 3 * stride_h) : h0;
+
+    for (int i = 0; i < n_frames; i++) {
+        const float* frame_xyz = xyz + (size_t)i * frame_stride;
+        float bv1[4], bv2[4], bv3[4];
+        float sx[27], sy[27], sz[27];
+        triclinic_reduce_and_shifts(box_matrix + (size_t)i * 9, bv1, bv2, bv3, sx, sy, sz);
+
+        const fvec4 bv1x(bv1[0]), bv1y(bv1[1]), bv1z(bv1[2]);
+        const fvec4 bv2x(bv2[0]), bv2y(bv2[1]), bv2z(bv2[2]);
+        const fvec4 bv3x(bv3[0]), bv3y(bv3[1]), bv3z(bv3[2]);
+        const fvec4 rbx(1.0f / bv1[0]), rby(1.0f / bv2[1]), rbz(1.0f / bv3[2]);
+
+        int j = 0;
+        for (; j < n_pairs4; j += 4) {
+            const int o1_0 = 3 * pairs[2 * j + 0];
+            const int o2_0 = 3 * pairs[2 * j + 1];
+            const int o1_1 = 3 * pairs[2 * j + 2];
+            const int o2_1 = 3 * pairs[2 * j + 3];
+            const int o1_2 = 3 * pairs[2 * j + 4];
+            const int o2_2 = 3 * pairs[2 * j + 5];
+            const int o1_3 = 3 * pairs[2 * j + 6];
+            const int o2_3 = 3 * pairs[2 * j + 7];
+
+            fvec4 dx(frame_xyz[o2_0]     - frame_xyz[o1_0],
+                     frame_xyz[o2_1]     - frame_xyz[o1_1],
+                     frame_xyz[o2_2]     - frame_xyz[o1_2],
+                     frame_xyz[o2_3]     - frame_xyz[o1_3]);
+            fvec4 dy(frame_xyz[o2_0 + 1] - frame_xyz[o1_0 + 1],
+                     frame_xyz[o2_1 + 1] - frame_xyz[o1_1 + 1],
+                     frame_xyz[o2_2 + 1] - frame_xyz[o1_2 + 1],
+                     frame_xyz[o2_3 + 1] - frame_xyz[o1_3 + 1]);
+            fvec4 dz(frame_xyz[o2_0 + 2] - frame_xyz[o1_0 + 2],
+                     frame_xyz[o2_1 + 2] - frame_xyz[o1_1 + 2],
+                     frame_xyz[o2_2 + 2] - frame_xyz[o1_2 + 2],
+                     frame_xyz[o2_3 + 2] - frame_xyz[o1_3 + 2]);
+
+            fvec4 s3 = round(dz * rbz);
+            dx -= bv3x * s3; dy -= bv3y * s3; dz -= bv3z * s3;
+            fvec4 s2 = round(dy * rby);
+            dx -= bv2x * s2; dy -= bv2y * s2; dz -= bv2z * s2;
+            fvec4 s1 = round(dx * rbx);
+            dx -= bv1x * s1; dy -= bv1y * s1; dz -= bv1z * s1;
+
+            fvec4 min_d2 = dx * dx + dy * dy + dz * dz;
+            for (int s = 0; s < 27; s++) {
+                if (s == 13) continue;
+                fvec4 tx = dx + fvec4(sx[s]);
+                fvec4 ty = dy + fvec4(sy[s]);
+                fvec4 tz = dz + fvec4(sz[s]);
+                fvec4 d2 = tx * tx + ty * ty + tz * tz;
+                min_d2 = min(min_d2, d2);
+            }
+            rdf_bin_dist4_f32(min_d2, v_rmin, v_invbw, v_zero, v_maxb, r_min_f, r_max_f, edge_f, n_bins, h0, h1, h2, h3);
+        }
+        for (; j < n_pairs; j++) {
+            const int o1 = 3 * pairs[2 * j + 0];
+            const int o2 = 3 * pairs[2 * j + 1];
+            float dx = frame_xyz[o2]     - frame_xyz[o1];
+            float dy = frame_xyz[o2 + 1] - frame_xyz[o1 + 1];
+            float dz = frame_xyz[o2 + 2] - frame_xyz[o1 + 2];
+
+            float s3 = roundf(dz / bv3[2]);
+            dx -= bv3[0] * s3; dy -= bv3[1] * s3; dz -= bv3[2] * s3;
+            float s2 = roundf(dy / bv2[1]);
+            dx -= bv2[0] * s2; dy -= bv2[1] * s2; dz -= bv2[2] * s2;
+            float s1 = roundf(dx / bv1[0]);
+            dx -= bv1[0] * s1; dy -= bv1[1] * s1; dz -= bv1[2] * s1;
+
+            float min_d2 = dx * dx + dy * dy + dz * dz;
+            for (int s = 0; s < 27; s++) {
+                if (s == 13) continue;
+                float tx = dx + sx[s];
+                float ty = dy + sy[s];
+                float tz = dz + sz[s];
+                float d2 = tx * tx + ty * ty + tz * tz;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            rdf_bin_dist_f32(sqrtf(min_d2), r_min_f, r_max_f, inv_bw_f, edge_f, n_bins, h0);
+        }
+    }
+    if (privatize) {
+        for (int b = 0; b < n_bins; b++) {
+            hist[b] += h0[b] + h1[b] + h2[b] + h3[b];
+        }
+    } else {
+        for (int b = 0; b < n_bins; b++) {
+            hist[b] += h0[b];
+        }
+    }
+}
+
+void dist_hist_mic_triclinic_t(const float* xyz, const int* pairs, const int* times,
+                               const float* box_matrix,
+                               const int n_times, const int n_atoms, const int n_pairs,
+                               const double* bin_edges, const int n_bins, int64_t* hist) {
+    std::vector<float> edge_f_vec;
+    float r_min_f, r_max_f;
+    build_f32_edges(bin_edges, n_bins, edge_f_vec, r_min_f, r_max_f);
+    const float* edge_f = edge_f_vec.data();
+    const float inv_bw_f = (float)((double)n_bins / (bin_edges[n_bins] - bin_edges[0]));
+    const fvec4 v_rmin(r_min_f), v_invbw(inv_bw_f), v_zero(0.0f), v_maxb((float)(n_bins - 1));
+    const size_t frame_stride = (size_t)n_atoms * 3;
+    const int n_pairs4 = n_pairs & ~3;
+    const int stride_h = n_bins + 1;
+    const bool privatize = (n_bins <= 2048);
+    std::vector<int64_t> hist_buf(privatize ? 4 * stride_h : (n_bins + 4), 0);
+    int64_t* h0 = hist_buf.data();
+    int64_t* h1 = privatize ? (h0 + stride_h) : h0;
+    int64_t* h2 = privatize ? (h0 + 2 * stride_h) : h0;
+    int64_t* h3 = privatize ? (h0 + 3 * stride_h) : h0;
+
+    for (int i = 0; i < n_times; i++) {
+        const float* xyz1 = xyz + (size_t)times[2 * i + 0] * frame_stride;
+        const float* xyz2 = xyz + (size_t)times[2 * i + 1] * frame_stride;
+        int64_t* row_hist = hist + (size_t)i * (size_t)n_bins;
+        std::fill(hist_buf.begin(), hist_buf.end(), 0);
+
+        float bv1[4], bv2[4], bv3[4];
+        float sx[27], sy[27], sz[27];
+        triclinic_reduce_and_shifts(box_matrix + (size_t)times[2 * i + 0] * 9, bv1, bv2, bv3, sx, sy, sz);
+
+        const fvec4 bv1x(bv1[0]), bv1y(bv1[1]), bv1z(bv1[2]);
+        const fvec4 bv2x(bv2[0]), bv2y(bv2[1]), bv2z(bv2[2]);
+        const fvec4 bv3x(bv3[0]), bv3y(bv3[1]), bv3z(bv3[2]);
+        const fvec4 rbx(1.0f / bv1[0]), rby(1.0f / bv2[1]), rbz(1.0f / bv3[2]);
+
+        int j = 0;
+        for (; j < n_pairs4; j += 4) {
+            const int o1_0 = 3 * pairs[2 * j + 0];
+            const int o2_0 = 3 * pairs[2 * j + 1];
+            const int o1_1 = 3 * pairs[2 * j + 2];
+            const int o2_1 = 3 * pairs[2 * j + 3];
+            const int o1_2 = 3 * pairs[2 * j + 4];
+            const int o2_2 = 3 * pairs[2 * j + 5];
+            const int o1_3 = 3 * pairs[2 * j + 6];
+            const int o2_3 = 3 * pairs[2 * j + 7];
+
+            fvec4 dx(xyz2[o2_0]     - xyz1[o1_0],
+                     xyz2[o2_1]     - xyz1[o1_1],
+                     xyz2[o2_2]     - xyz1[o1_2],
+                     xyz2[o2_3]     - xyz1[o1_3]);
+            fvec4 dy(xyz2[o2_0 + 1] - xyz1[o1_0 + 1],
+                     xyz2[o2_1 + 1] - xyz1[o1_1 + 1],
+                     xyz2[o2_2 + 1] - xyz1[o1_2 + 1],
+                     xyz2[o2_3 + 1] - xyz1[o1_3 + 1]);
+            fvec4 dz(xyz2[o2_0 + 2] - xyz1[o1_0 + 2],
+                     xyz2[o2_1 + 2] - xyz1[o1_1 + 2],
+                     xyz2[o2_2 + 2] - xyz1[o1_2 + 2],
+                     xyz2[o2_3 + 2] - xyz1[o1_3 + 2]);
+
+            fvec4 s3 = round(dz * rbz);
+            dx -= bv3x * s3; dy -= bv3y * s3; dz -= bv3z * s3;
+            fvec4 s2 = round(dy * rby);
+            dx -= bv2x * s2; dy -= bv2y * s2; dz -= bv2z * s2;
+            fvec4 s1 = round(dx * rbx);
+            dx -= bv1x * s1; dy -= bv1y * s1; dz -= bv1z * s1;
+
+            fvec4 min_d2 = dx * dx + dy * dy + dz * dz;
+            for (int s = 0; s < 27; s++) {
+                if (s == 13) continue;
+                fvec4 tx = dx + fvec4(sx[s]);
+                fvec4 ty = dy + fvec4(sy[s]);
+                fvec4 tz = dz + fvec4(sz[s]);
+                fvec4 d2 = tx * tx + ty * ty + tz * tz;
+                min_d2 = min(min_d2, d2);
+            }
+            rdf_bin_dist4_f32(min_d2, v_rmin, v_invbw, v_zero, v_maxb, r_min_f, r_max_f, edge_f, n_bins, h0, h1, h2, h3);
+        }
+        for (; j < n_pairs; j++) {
+            const int o1 = 3 * pairs[2 * j + 0];
+            const int o2 = 3 * pairs[2 * j + 1];
+            float dx = xyz2[o2]     - xyz1[o1];
+            float dy = xyz2[o2 + 1] - xyz1[o1 + 1];
+            float dz = xyz2[o2 + 2] - xyz1[o1 + 2];
+
+            float s3 = roundf(dz / bv3[2]);
+            dx -= bv3[0] * s3; dy -= bv3[1] * s3; dz -= bv3[2] * s3;
+            float s2 = roundf(dy / bv2[1]);
+            dx -= bv2[0] * s2; dy -= bv2[1] * s2; dz -= bv2[2] * s2;
+            float s1 = roundf(dx / bv1[0]);
+            dx -= bv1[0] * s1; dy -= bv1[1] * s1; dz -= bv1[2] * s1;
+
+            float min_d2 = dx * dx + dy * dy + dz * dz;
+            for (int s = 0; s < 27; s++) {
+                if (s == 13) continue;
+                float tx = dx + sx[s];
+                float ty = dy + sy[s];
+                float tz = dz + sz[s];
+                float d2 = tx * tx + ty * ty + tz * tz;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            rdf_bin_dist_f32(sqrtf(min_d2), r_min_f, r_max_f, inv_bw_f, edge_f, n_bins, h0);
+        }
+        if (privatize) {
+            for (int b = 0; b < n_bins; b++) {
+                row_hist[b] += h0[b] + h1[b] + h2[b] + h3[b];
+            }
+        } else {
+            for (int b = 0; b < n_bins; b++) {
+                row_hist[b] += h0[b];
+            }
+        }
     }
 }
 
