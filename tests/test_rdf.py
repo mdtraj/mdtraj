@@ -269,7 +269,13 @@ def test_rdf_fused_parity_edge_cases(get_fn, periodic, n_pairs):
     all_pairs = traj.top.select_pairs("name O", "name O")
     pairs = all_pairs[:n_pairs]
 
-    for r_range, n_bins in [((0.0, 1.0), 200), ((0.2, 0.8), 1), ((0.0, 0.4), 80), ((-0.1, 1.0), 50), ((0.0, 1.0), 2500)]:
+    for r_range, n_bins in [
+        ((0.0, 1.0), 200),
+        ((0.2, 0.8), 1),
+        ((0.0, 0.4), 80),
+        ((-0.1, 1.0), 50),
+        ((0.0, 1.0), 2500),
+    ]:
         r_range_arr = np.asarray(r_range, dtype=np.float64)
         r_opt, g_opt = md.compute_rdf(traj, pairs, r_range=r_range, n_bins=n_bins, periodic=periodic, opt=True)
         d_ref = md.compute_distances(traj, pairs, periodic=periodic, opt=True)
