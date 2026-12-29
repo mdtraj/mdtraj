@@ -22,6 +22,7 @@
 
 import numpy as np
 
+from mdtraj.geometry import _geometry
 from mdtraj.geometry.distance import compute_distances, compute_distances_t
 from mdtraj.utils import ensure_type
 
@@ -88,8 +89,56 @@ def compute_rdf(
     else:
         n_bins = int((r_range[1] - r_range[0]) / bin_width)
 
-    distances = compute_distances(traj, pairs, periodic=periodic, opt=opt)
-    g_r, edges = np.histogram(distances, range=r_range, bins=n_bins)
+    if opt and n_bins > 0 and np.isfinite(r_range).all() and r_range[0] < r_range[1]:
+        xyz = ensure_type(
+            traj.xyz,
+            dtype=np.float32,
+            ndim=3,
+            name="traj.xyz",
+            shape=(None, None, 3),
+            warn_on_cast=False,
+        )
+        pairs_arr = ensure_type(
+            pairs,
+            dtype=np.int32,
+            ndim=2,
+            name="atom_pairs",
+            shape=(None, 2),
+            warn_on_cast=False,
+        )
+        if len(pairs_arr) > 0 and not np.all(np.logical_and(pairs_arr < traj.n_atoms, pairs_arr >= 0)):
+            raise ValueError(f"atom_pairs must be between 0 and {traj.n_atoms}")
+
+        edges = np.histogram(np.empty(0, dtype=np.float32), range=r_range, bins=n_bins)[1]
+        edges_f64 = np.ascontiguousarray(edges, dtype=np.float64)
+        g_r = np.zeros(n_bins, dtype=np.int64)
+        if len(pairs_arr) > 0 and xyz.shape[0] > 0:
+            if periodic and traj._have_unitcell:
+                orthogonal = np.allclose(traj.unitcell_angles, 90)
+                box = ensure_type(
+                    traj.unitcell_vectors,
+                    dtype=np.float32,
+                    ndim=3,
+                    name="unitcell_vectors",
+                    shape=(len(xyz), 3, 3),
+                    warn_on_cast=False,
+                )
+                _geometry._dist_hist_mic(
+                    xyz,
+                    pairs_arr,
+                    box.transpose(0, 2, 1).copy(),
+                    edges_f64,
+                    g_r,
+                    orthogonal,
+                )
+            else:
+                _geometry._dist_hist(xyz, pairs_arr, edges_f64, g_r)
+        n_pairs = len(pairs_arr)
+    else:
+        distances = compute_distances(traj, pairs, periodic=periodic, opt=opt)
+        g_r, edges = np.histogram(distances, range=r_range, bins=n_bins)
+        n_pairs = len(pairs)
+
     r = 0.5 * (edges[1:] + edges[:-1])
 
     # Normalize by volume of the spherical shell.
@@ -99,7 +148,7 @@ def compute_rdf(
     # of doing the calculations matches the implementation in other packages like
     # AmberTools' cpptraj and gromacs g_rdf.
     V = (4 / 3) * np.pi * (np.power(edges[1:], 3) - np.power(edges[:-1], 3))
-    norm = len(pairs) * np.sum(1.0 / traj.unitcell_volumes) * V
+    norm = n_pairs * np.sum(1.0 / traj.unitcell_volumes) * V
     g_r = g_r.astype(np.float64) / norm  # From int64.
     return r, g_r
 
@@ -188,6 +237,68 @@ def compute_rdf_t(
     if self_correlation:
         pairs_set = np.unique(pairs)
         pairs = np.vstack([np.vstack([pairs_set, pairs_set]).T, pairs])
+
+    if opt and n_bins > 0 and np.isfinite(r_range).all() and r_range[0] < r_range[1]:
+        xyz = ensure_type(
+            traj.xyz,
+            dtype=np.float32,
+            ndim=3,
+            name="traj.xyz",
+            shape=(None, None, 3),
+            warn_on_cast=False,
+        )
+        pairs_arr = ensure_type(
+            pairs,
+            dtype=np.int32,
+            ndim=2,
+            name="atom_pairs",
+            shape=(None, 2),
+            warn_on_cast=False,
+        )
+        times_arr = ensure_type(
+            times,
+            dtype=np.int32,
+            ndim=2,
+            name="time_pairs",
+            shape=(None, 2),
+            warn_on_cast=False,
+        )
+        if len(pairs_arr) > 0 and not np.all(np.logical_and(pairs_arr < traj.n_atoms, pairs_arr >= 0)):
+            raise ValueError("atom_pairs must be between 0 and %d" % traj.n_atoms)
+        if len(times_arr) > 0 and not np.all(np.logical_and(times_arr < traj.n_frames, times_arr >= 0)):
+            raise ValueError("time_pairs must be between 0 and %d" % traj.n_frames)
+
+        edges = np.histogram(np.empty(0, dtype=np.float32), range=r_range, bins=n_bins)[1]
+        edges_f64 = np.ascontiguousarray(edges, dtype=np.float64)
+        counts = np.zeros((len(times_arr), n_bins), dtype=np.int64)
+        if len(pairs_arr) > 0 and len(times_arr) > 0:
+            if periodic and traj._have_unitcell:
+                box = ensure_type(
+                    traj.unitcell_vectors,
+                    dtype=np.float32,
+                    ndim=3,
+                    name="unitcell_vectors",
+                    shape=(len(xyz), 3, 3),
+                    warn_on_cast=False,
+                )
+                orthogonal = np.allclose(traj.unitcell_angles, 90)
+                _geometry._dist_hist_mic_t(
+                    xyz,
+                    pairs_arr,
+                    times_arr,
+                    box.transpose(0, 2, 1).copy(),
+                    edges_f64,
+                    counts,
+                    orthogonal,
+                )
+            else:
+                _geometry._dist_hist_t(xyz, pairs_arr, times_arr, edges_f64, counts)
+
+        r = 0.5 * (edges[1:] + edges[:-1])
+        V = (4 / 3) * np.pi * (np.power(edges[1:], 3) - np.power(edges[:-1], 3))
+        norm = len(pairs_arr) / period_length * np.sum(1.0 / traj.unitcell_volumes) * V
+        g_r_t_final = counts.astype(np.float64) / norm
+        return r, g_r_t_final
 
     n_small_chunks = np.ceil(len(pairs) / n_concurrent_pairs).astype("int")
     g_r_t = np.zeros((n_small_chunks, len(times), n_bins))

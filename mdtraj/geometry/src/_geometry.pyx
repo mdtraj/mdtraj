@@ -23,6 +23,7 @@
 ##############################################################################
 
 import sys
+from libc.stdint cimport int64_t
 
 ##############################################################################
 # Headers
@@ -82,6 +83,32 @@ cdef extern from "geometry.h" nogil:
     void find_closest_contact(const float* positions, const int* group1, const int* group2,
                               int n_group1, int n_group2, const float* box_vectors_pointer,
                               int* atom1, int* atom2, float* distance)
+
+    void dist_hist(const float* xyz, const int* pairs,
+                   int n_frames, int n_atoms, int n_pairs,
+                   const double* bin_edges, int n_bins, int64_t* hist)
+
+    void dist_hist_mic(const float* xyz, const int* pairs, const float* box_matrix,
+                       int n_frames, int n_atoms, int n_pairs,
+                       const double* bin_edges, int n_bins, int64_t* hist)
+
+    void dist_hist_mic_triclinic(const float* xyz, const int* pairs, const float* box_matrix,
+                                 int n_frames, int n_atoms, int n_pairs,
+                                 const double* bin_edges, int n_bins, int64_t* hist)
+
+    void dist_hist_t(const float* xyz, const int* pairs, const int* times,
+                     int n_times, int n_atoms, int n_pairs,
+                     const double* bin_edges, int n_bins, int64_t* hist)
+
+    void dist_hist_mic_t(const float* xyz, const int* pairs, const int* times,
+                         const float* box_matrix,
+                         int n_times, int n_atoms, int n_pairs,
+                         const double* bin_edges, int n_bins, int64_t* hist)
+
+    void dist_hist_mic_triclinic_t(const float* xyz, const int* pairs, const int* times,
+                                   const float* box_matrix,
+                                   int n_times, int n_atoms, int n_pairs,
+                                   const double* bin_edges, int n_bins, int64_t* hist)
 
 cdef extern from "sasa.h":
     void sasa(const int n_frames, const int n_atoms, const float* xyzlist,
@@ -268,5 +295,81 @@ def _find_closest_contact(float[:, ::1] positions,
         box_vectors_pointer = NULL
     find_closest_contact(&positions[0,0], &group1[0], &group2[0], len(group1), len(group2), box_vectors_pointer, &atom1, &atom2, &distance)
     return (atom1, atom2, distance)
+
+
+def _dist_hist(float[:, :, ::1] xyz,
+               int[:, ::1] pairs,
+               double[::1] bin_edges,
+               int64_t[::1] hist):
+    cdef int n_frames = xyz.shape[0]
+    cdef int n_atoms = xyz.shape[1]
+    cdef int n_pairs = pairs.shape[0]
+    cdef int n_bins = hist.shape[0]
+    if n_frames == 0 or n_pairs == 0 or n_bins == 0:
+        return
+    with nogil:
+        dist_hist(&xyz[0, 0, 0], &pairs[0, 0], n_frames, n_atoms, n_pairs,
+                  &bin_edges[0], n_bins, &hist[0])
+
+
+def _dist_hist_mic(float[:, :, ::1] xyz,
+                   int[:, ::1] pairs,
+                   float[:, :, ::1] box_matrix,
+                   double[::1] bin_edges,
+                   int64_t[::1] hist,
+                   bint orthogonal):
+    cdef int n_frames = xyz.shape[0]
+    cdef int n_atoms = xyz.shape[1]
+    cdef int n_pairs = pairs.shape[0]
+    cdef int n_bins = hist.shape[0]
+    if n_frames == 0 or n_pairs == 0 or n_bins == 0:
+        return
+    if orthogonal:
+        with nogil:
+            dist_hist_mic(&xyz[0, 0, 0], &pairs[0, 0], &box_matrix[0, 0, 0],
+                          n_frames, n_atoms, n_pairs, &bin_edges[0], n_bins, &hist[0])
+    else:
+        with nogil:
+            dist_hist_mic_triclinic(&xyz[0, 0, 0], &pairs[0, 0], &box_matrix[0, 0, 0],
+                                    n_frames, n_atoms, n_pairs, &bin_edges[0], n_bins, &hist[0])
+
+
+def _dist_hist_t(float[:, :, ::1] xyz,
+                 int[:, ::1] pairs,
+                 int[:, ::1] times,
+                 double[::1] bin_edges,
+                 int64_t[:, ::1] hist):
+    cdef int n_times = times.shape[0]
+    cdef int n_atoms = xyz.shape[1]
+    cdef int n_pairs = pairs.shape[0]
+    cdef int n_bins = hist.shape[1]
+    if n_times == 0 or n_pairs == 0 or n_bins == 0:
+        return
+    with nogil:
+        dist_hist_t(&xyz[0, 0, 0], &pairs[0, 0], &times[0, 0],
+                    n_times, n_atoms, n_pairs, &bin_edges[0], n_bins, &hist[0, 0])
+
+
+def _dist_hist_mic_t(float[:, :, ::1] xyz,
+                     int[:, ::1] pairs,
+                     int[:, ::1] times,
+                     float[:, :, ::1] box_matrix,
+                     double[::1] bin_edges,
+                     int64_t[:, ::1] hist,
+                     bint orthogonal):
+    cdef int n_times = times.shape[0]
+    cdef int n_atoms = xyz.shape[1]
+    cdef int n_pairs = pairs.shape[0]
+    cdef int n_bins = hist.shape[1]
+    if n_times == 0 or n_pairs == 0 or n_bins == 0:
+        return
+    if orthogonal:
+        with nogil:
+            dist_hist_mic_t(&xyz[0, 0, 0], &pairs[0, 0], &times[0, 0], &box_matrix[0, 0, 0],
+                            n_times, n_atoms, n_pairs, &bin_edges[0], n_bins, &hist[0, 0])
+    else:
+        with nogil:
+            dist_hist_mic_triclinic_t(&xyz[0, 0, 0], &pairs[0, 0], &times[0, 0], &box_matrix[0, 0, 0],
+                                      n_times, n_atoms, n_pairs, &bin_edges[0], n_bins, &hist[0, 0])
 
 include "image_molecules.pxi"

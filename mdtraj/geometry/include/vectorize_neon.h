@@ -439,9 +439,13 @@ static inline ivec4 blendZero(ivec4 v, ivec4 mask) {
 // These are at the end since they involve other functions defined above.
 
 static inline fvec4 round(fvec4 v) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return vrndnq_f32(v);
+#else
     fvec4 shift(0x1.0p23f);
     fvec4 absResult = (abs(v)+shift)-shift;
     return blend(v, absResult, ivec4(0x7FFFFFFF));
+#endif
 }
 
 static inline fvec4 floor(fvec4 v) {
