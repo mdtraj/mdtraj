@@ -49,6 +49,7 @@ def load_lammpstrj(
     atom_indices=None,
     frame=None,
     unit_set="real",
+    unscale=False,
 ):
     """Load a LAMMPS trajectory file.
 
@@ -73,6 +74,11 @@ def load_lammpstrj(
         The LAMMPS unit set that the simulation was performed in. See
         http://lammps.sandia.gov/doc/units.html for options. Currently supported
         unit sets: 'real'.
+    unscale : bool, default=False
+        Convert scaled coordinates (xs, ys, zs or xsu, ysu, zsu) to Cartesian
+        coordinates using each frame's box vectors and origin. Unwrapped
+        coordinates stay unwrapped. The default preserves the legacy behavior
+        of treating the scaled values as distances in the input unit set.
 
     Returns
     -------
@@ -116,6 +122,7 @@ def load_lammpstrj(
             n_frames=n_frames,
             stride=stride,
             atom_indices=atom_indices,
+            unscale=unscale,
         )
 
 
@@ -182,7 +189,7 @@ class LAMMPSTrajectoryFile:
         """Support the context manager protocol."""
         self.close()
 
-    def read_as_traj(self, topology, n_frames=None, stride=None, atom_indices=None):
+    def read_as_traj(self, topology, n_frames=None, stride=None, atom_indices=None, unscale=False):
         """Read a trajectory from a lammpstrj file
 
         Parameters
@@ -198,6 +205,9 @@ class LAMMPSTrajectoryFile:
             If not none, then read only a subset of the atoms coordinates from the
             file. This may be slightly slower than the standard read because it required
             an extra copy, but will save memory.
+        unscale : bool, default=False
+            Convert scaled coordinates to Cartesian coordinates before converting
+            distances to nanometers. See `load_lammpstrj`.
 
         Returns
         -------
@@ -231,6 +241,7 @@ class LAMMPSTrajectoryFile:
             n_frames=n_frames,
             stride=stride,
             atom_indices=atom_indices,
+            unscale=unscale,
         )
         if len(xyz) == 0:
             return Trajectory(xyz=np.zeros((0, topology.n_atoms, 3)), topology=topology)
@@ -252,7 +263,7 @@ class LAMMPSTrajectoryFile:
         t.unitcell_angles = cell_angles
         return t
 
-    def read(self, n_frames=None, stride=None, atom_indices=None):
+    def read(self, n_frames=None, stride=None, atom_indices=None, unscale=False):
         """Read data from a lammpstrj file.
 
         Parameters
@@ -265,6 +276,9 @@ class LAMMPSTrajectoryFile:
         atom_indices : array_like, optional
             If not none, then read only a subset of the atoms coordinates
             from the file.
+        unscale : bool, default=False
+            Convert scaled coordinates to Cartesian coordinates in the file's
+            distance units using each frame's box vectors and origin.
 
         Returns
         -------
@@ -292,7 +306,7 @@ class LAMMPSTrajectoryFile:
         all_coords, all_lengths, all_angles = [], [], []
         for _ in frame_counter:
             try:
-                frame_coords, frame_lengths, frame_angles = self._read()
+                frame_coords, frame_lengths, frame_angles = self._read(unscale=unscale)
                 if atom_indices is not None:
                     frame_coords = frame_coords[atom_indices, :]
             except _EOF:
@@ -330,8 +344,12 @@ class LAMMPSTrajectoryFile:
         Notes
         -----
         For more info on how LAMMPS defines boxes:
-        http://lammps.sandia.gov/doc/Section_howto.html#howto_12
+        https://docs.lammps.org/Howto_triclinic.html
         """
+        return self._parse_box(style)[:2]
+
+    def _parse_box(self, style):
+        """Read lengths, angles, origin and row vectors for one frame."""
         box = np.empty(shape=(3, 2))
         if style == "triclinic":
             factors = np.empty(3)
@@ -361,6 +379,8 @@ class LAMMPSTrajectoryFile:
 
             lengths = np.array([a, b, c])
             angles = np.degrees(np.array([alpha, beta, gamma]))
+            origin = np.array([xlo, ylo, zlo])
+            vectors = np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
         elif style == "orthogonal":
             box[0] = self._fh.readline().split()  # x-dim of box
             box[1] = self._fh.readline().split()  # y-dim of box
@@ -368,9 +388,11 @@ class LAMMPSTrajectoryFile:
             lengths = np.diff(box, axis=1).reshape(1, 3)[0]  # box lengths
             angles = np.empty(3)
             angles.fill(90.0)
-        return lengths, angles
+            origin = box[:, 0]
+            vectors = np.diag(lengths)
+        return lengths, angles, origin, vectors
 
-    def _read(self):
+    def _read(self, unscale=False):
         """Read a single frame."""
 
         # --- begin header ---
@@ -384,9 +406,9 @@ class LAMMPSTrajectoryFile:
         box_header = self._fh.readline().split()  # ITEM: BOX BOUNDS
         self._line_counter += 5
         if len(box_header) == 9:
-            lengths, angles = self.parse_box("triclinic")
+            lengths, angles, origin, vectors = self._parse_box("triclinic")
         elif len(box_header) == 6:
-            lengths, angles = self.parse_box("orthogonal")
+            lengths, angles, origin, vectors = self._parse_box("orthogonal")
         else:
             raise OSError(
                 f'lammpstrj parse error on line {self._line_counter:d} of "{self._filename:s}". '
@@ -395,7 +417,7 @@ class LAMMPSTrajectoryFile:
             )
 
         column_headers = self._fh.readline().split()[2:]  # ITEM: ATOMS ...
-        if self._frame_index == 0:
+        if self._frame_index == 0 or column_headers != self._column_headers:
             # Detect which columns the atom index, type and coordinates are.
             columns = {header: idx for idx, header in enumerate(column_headers)}
 
@@ -415,6 +437,8 @@ class LAMMPSTrajectoryFile:
                     "Invalid .lammpstrj file. Must contain x, y, and z coordinates that all adhere to the same style.",
                 )
 
+            self._column_headers = column_headers
+            self._scaled = keywords[0] in ("xs", "xsu")
             try:
                 self._atom_index_column = columns["id"]
                 self._atom_type_column = columns["type"]
@@ -451,6 +475,9 @@ class LAMMPSTrajectoryFile:
                 )
             self._line_counter += 1
         # --- end body ---
+
+        if unscale and self._scaled:
+            xyz = xyz @ vectors + origin
 
         self._frame_index += 1
         return xyz, lengths, angles
