@@ -116,3 +116,56 @@ def test_custom(get_fn):
 
     t1 = md.load(temp, top=get_fn("custom.pdb"))
     eq(t0.xyz, t1.xyz)
+
+
+def _dump_frame(step, bounds, columns, values):
+    """Build a single-atom LAMMPS dump frame."""
+    return f"""ITEM: TIMESTEP
+{step}
+ITEM: NUMBER OF ATOMS
+1
+ITEM: BOX BOUNDS {bounds}
+ITEM: ATOMS id type {columns}
+1 1 {values}
+"""
+
+
+def test_unscale_orthogonal(tmp_path):
+    """Use each frame's origin and side lengths, preserving the legacy default."""
+    path = tmp_path / "scaled.lammpstrj"
+    path.write_text(
+        _dump_frame(0, "pp pp pp\n-2 6\n-4 4\n2 6", "zs xs ys", "0.75 0.25 0.5")
+        + _dump_frame(1, "pp pp pp\n1 13\n-4 4\n2 6", "zs xs ys", "0.75 0.25 0.5"),
+    )
+    with LAMMPSTrajectoryFile(path) as f:
+        xyz, _, _ = f.read()
+        eq(xyz[:, 0], np.array([[0.25, 0.5, 0.75]] * 2))
+        f.seek(0)
+        xyz, _, _ = f.read(unscale=True)
+        eq(xyz[:, 0], np.array([[0, 0, 5], [4, 0, 5]], dtype=float))
+
+
+def test_unscale_triclinic(tmp_path):
+    """The tilted cell has origin (2, -3, 4) and rows (8,0,0), (2,6,0), (-1,-2,4)."""
+    path = tmp_path / "tilted.lammpstrj"
+    bounds = "xy xz yz pp pp pp\n1 12 2\n-5 3 -1\n4 8 -2"
+    path.write_text(_dump_frame(0, bounds, "xsu ysu zsu", "1.25 0.5 -0.5"))
+    top = tmp_path / "one.pdb"
+    top.write_text("HETATM    1  O   HOH A   1       0.000   0.000   0.000  1.00  0.00           O  \nEND\n")
+    # The unwrapped position is (13.5, 1, 2) in angstroms.
+    expected = np.array([[[1.35, 0.1, 0.2]]])
+    eq(md.load(path, top=top, unscale=True).xyz, expected)
+    eq(next(md.iterload(path, top=top, chunk=1, unscale=True)).xyz, expected)
+
+
+def test_unscale_prefers_cartesian_columns(tmp_path):
+    """Stop scaling when Cartesian columns become available."""
+    path = tmp_path / "both.lammpstrj"
+    bounds = "pp pp pp\n-2 6\n-4 4\n2 6"
+    path.write_text(
+        _dump_frame(0, bounds, "xs ys zs", "0.25 0.5 0.75")
+        + _dump_frame(1, bounds, "x y z xs ys zs", "0 0 5 0.25 0.5 0.75"),
+    )
+    with LAMMPSTrajectoryFile(path) as f:
+        xyz, _, _ = f.read(unscale=True)
+        eq(xyz[:, 0], np.array([[0, 0, 5]] * 2, dtype=float))

@@ -423,6 +423,7 @@ def load(filename_or_filenames, discard_overlapping_frames=False, **kwargs):
     topkwargs.pop("frame", None)
     topkwargs.pop("stride", None)
     topkwargs.pop("start", None)
+    topkwargs.pop("unscale", None)
 
     # If top is not given try with one of the trajectory files
     top = topkwargs.pop("top", None)
