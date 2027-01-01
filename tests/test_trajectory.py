@@ -21,6 +21,7 @@
 ##############################################################################
 
 import functools
+import itertools
 import sys
 from collections import namedtuple
 from pathlib import Path
@@ -661,8 +662,6 @@ def test_iterload(write_traj, get_fn, monkeypatch):
 
 
 def test_iterload_skip(ref_traj, get_fn, monkeypatch):
-    if ref_traj.fobj is md.formats.PDBTrajectoryFile:
-        pytest.xfail("PDB Iterloads an extra frame!!")
     if ref_traj.fobj is md.formats.GroTrajectoryFile:
         pytest.xfail("Not implemented for some reason")
     if ref_traj.fext in ("ncrst", "rst7"):
@@ -689,6 +688,25 @@ def test_iterload_skip(ref_traj, get_fn, monkeypatch):
             test_base(ref_traj, get_fn)
 
     test_base(ref_traj, get_fn)
+
+
+@pytest.mark.parametrize("chunk, atom_indices", [(30, None), (0, None), (0, [0, 3, 5])])
+def test_iterload_skip_stride(ref_traj, get_fn, chunk, atom_indices):
+    if ref_traj.fext == "dtr" and chunk > 0:
+        pytest.xfail("This is broken with dtr")
+    if ref_traj.fext == "gro" and chunk > 0:
+        pytest.xfail("Not implemented for some reason")
+
+    fn = get_fn(ref_traj.fn)
+    kwargs = {"top": md.load(get_fn("native.pdb")), "atom_indices": atom_indices}
+    t_ref = md.load(fn, **kwargs)
+
+    for stride in [2, 3, 10]:
+        for skip in [0, 7]:
+            chunks = md.iterload(fn, chunk=chunk, stride=stride, skip=skip, **kwargs)
+            t = md.join(itertools.islice(chunks, 20))
+            eq(t_ref.xyz[skip::stride], t.xyz)
+            eq(t_ref.time[skip::stride], t.time)
 
 
 def test_iterload_chunk_dcd(get_fn):

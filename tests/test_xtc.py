@@ -127,6 +127,29 @@ def test_read_stride_switching_offsets(get_fn, fn_xtc):
         assert eq(time, iofile["time"][offset::s])
 
 
+@pytest.mark.parametrize("stride", strides)
+@pytest.mark.parametrize("start", (0, 1, 10))
+def test_read_stride_after_seek(get_fn, fn_xtc, start, stride):
+    # read the rest of the file in pieces. Once it's all read, there is nothing left
+    iofile = io.loadh(get_fn("frame0.xtc.h5"), deferred=False)
+    with XTCTrajectoryFile(fn_xtc) as f:
+        f.seek(start)
+        pieces = [f.read(n_frames=100, stride=stride) for _ in range(8)]
+    for i, name in enumerate(("xyz", "time", "step")):
+        assert eq(np.concatenate([p[i] for p in pieces]), iofile[name][start::stride])
+
+
+def test_position_after_stride(get_fn, fn_xtc):
+    iofile = io.loadh(get_fn("frame0.xtc.h5"), deferred=False)
+    with XTCTrajectoryFile(fn_xtc) as f:
+        f.read(n_frames=5, stride=2)
+        assert f.tell() == 10
+        len(f)  # from here on the reader jumps from frame to frame
+        xyz, time, step, box = f.read(n_frames=5, stride=2)
+        assert eq(xyz, iofile["xyz"][10:20:2])
+        assert f.tell() == 20
+
+
 def test_read_atomindices_1(get_fn, fn_xtc):
     iofile = io.loadh(get_fn("frame0.xtc.h5"), deferred=False)
     with XTCTrajectoryFile(fn_xtc) as f:
