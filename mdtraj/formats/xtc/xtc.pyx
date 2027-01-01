@@ -40,7 +40,7 @@ from mdtraj.utils import cast_indices, ensure_type, in_units_of
 cimport xdrlib
 
 from libc.math cimport ceil
-from libc.stdio cimport SEEK_CUR, SEEK_SET
+from libc.stdio cimport SEEK_CUR, SEEK_END, SEEK_SET
 
 ctypedef np.npy_int64   int64_t
 
@@ -424,6 +424,7 @@ cdef class XTCTrajectoryFile(object):
     def _read(self, int64_t n_frames, atom_indices, stride):
         """Read a specified number of XTC frames from the buffer"""
         cdef int64_t n_read_frames = 0
+        cdef int64_t n_passed_frames = 0  # with the ones that stride leaves out
         cdef int status = _EXDROK
         cdef int status_seek = _EXDROK
         cdef unsigned int n_atoms_to_read
@@ -482,9 +483,10 @@ cdef class XTCTrajectoryFile(object):
 
             if status != _EXDRENDOFFILE and status != _EXDROK:
                 raise RuntimeError('XTC read error: %s' % _EXDR_ERROR_MESSAGES.get(status, 'unknown'))
-            else:
+            elif status == _EXDROK:
                 # we have successfully read a frame!
                 n_read_frames += 1
+                n_passed_frames += 1
 
                 if stride > 1:
                     # Can we seek within bounds?
@@ -492,9 +494,11 @@ cdef class XTCTrajectoryFile(object):
                         if self.frame_counter + stride < len(self):
                             self.seek(stride, whence=1)
                         else:
-                            # deliberately dont set eof status as last frame is valid!
+                            # That was the last one. Go to the end of the file, so that the
+                            # next call doesn't continue with the frame after it.
+                            xdrlib.xdr_seek(self.fh, 0, SEEK_END)
+                            self.frame_counter = len(self)
                             status = _EXDRENDOFFILE
-                            n_read_frames += 1
                     else:
                         for _ in range(stride - 1):
                             seek_status = xdrlib.read_xtc(self.fh, self.n_atoms, <int*> &step_stride[0],
@@ -502,17 +506,18 @@ cdef class XTCTrajectoryFile(object):
                                                           <xdrlib.rvec*>&xyz_stride[0,0,0], &prec_stride[0])
                             if seek_status != _EXDROK:
                                 break
+                            n_passed_frames += 1
 
         if status == _EXDRENDOFFILE:
-            xyz = xyz[:n_read_frames-1]
-            box = box[:n_read_frames-1]
-            time = time[:n_read_frames-1]
-            step = step[:n_read_frames-1]
+            xyz = xyz[:n_read_frames]
+            box = box[:n_read_frames]
+            time = time[:n_read_frames]
+            step = step[:n_read_frames]
 
         # if we are using seek, the frame_counter already points to the right absolute position,
         # otherwise we increment the counter relatively
         if not efficient_striding:
-            self.frame_counter += len(xyz)
+            self.frame_counter += n_passed_frames
 
         return xyz, time, step, box, status
 
