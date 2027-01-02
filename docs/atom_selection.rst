@@ -108,7 +108,7 @@ Python bytecode, and are then executed directly against the topology object
 in the python VM.
 
 This is done in two steps: first, query strings are parsed according to a
-grammar defined using `PyParsing <http://pyparsing.wikispaces.com/>`_. The
+grammar defined using `PyParsing <https://pyparsing-docs.readthedocs.io/en/latest/>`_. The
 parse tree is traversed, and used to construct an `abstract syntax tree
 <https://docs.python.org/3/library/ast.html>`_ corresponding to the
 equivalent Python atom selection expression (e.g.
