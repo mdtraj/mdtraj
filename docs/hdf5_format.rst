@@ -53,7 +53,7 @@ Details
 -------
 
 This specification is heavily influenced by the AMBER NetCDF
-`standard <http://ambermd.org/netcdf/nctraj.html>`__. Significant
+`standard <https://ambermd.org/netcdf/nctraj.xhtml>`__. Significant
 portions of the text are copied verbatim.
 
 Encoding

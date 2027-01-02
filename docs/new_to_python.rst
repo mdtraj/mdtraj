@@ -94,7 +94,7 @@ Python resources:
         each correspond to a 1 to 2 hours course with increasing level of
         expertise, from beginner to expert.
 
-    `Lessons from the Software Carpentry <http://software-carpentry.org/lessons.html>`_
+    `Lessons from the Software Carpentry <https://software-carpentry.org/lessons/>`_
         The Software Carpentry is a non-profit organization whose members teach
         researchers basic software skills. All their teaching material is
         online and freely available. They might be hosting a workshop near you
